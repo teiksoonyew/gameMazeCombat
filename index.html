@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Maze Combat — 3D Top-Down Shotgun Arena</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Fredoka:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+
+  <!-- Three.js ES Module Import Map (GitHub Pages ready, zero build step) -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- 3D WebGL Game Viewport -->
+  <div id="game-container">
+    <canvas id="game-canvas"></canvas>
+    <!-- Projected Floating World Labels (Player names, coin counts, <YOU>, -X/+X combat popups) -->
+    <div id="world-overlay"></div>
+  </div>
+
+  <!-- ==================== IN-GAME HUD ==================== -->
+  <div id="hud" class="hidden">
+    <!-- Top-Left: Player Minimap OR Spectator Room/Connection Badge -->
+    <div id="hud-top-left">
+      <div id="minimap-panel" class="hud-panel">
+        <div class="minimap-header">MAP</div>
+        <canvas id="minimap-canvas" width="190" height="190"></canvas>
+      </div>
+
+      <div id="spectator-room-badge" class="hidden">
+        <div class="spectator-room-line">
+          <span>ROOM:</span>
+          <strong id="spec-room-code">000000</strong>
+          <span id="spec-player-count">(0/8 PLAYERS)</span>
+        </div>
+        <div class="spectator-status-row">
+          <span class="wifi-icon" title="Realtime Connected">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+              <path d="M2 8.82a15 15 0 0 1 20 0"></path>
+              <path d="M5 12.86a10 10 0 0 1 14 0"></path>
+              <path d="M8.5 16.43a5 5 0 0 1 7 0"></path>
+              <circle cx="12" cy="20" r="1.4" fill="currentColor" stroke="none"></circle>
+            </svg>
+          </span>
+          <span class="spectator-pill">SPECTATOR FULL-MAP VIEW</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Top-Center: Match Countdown Timer & Room Info -->
+    <div id="hud-top-center">
+      <div class="timer-box hud-panel" id="timer-box">
+        <svg class="stopwatch-icon" viewBox="0 0 24 24" width="26" height="26" fill="none">
+          <circle cx="12" cy="13.5" r="8.2" fill="#e2e8f0" stroke="#1e293b" stroke-width="2"/>
+          <path d="M9.5 2.5h5M12 2.5v2.8M17.5 6.8l1.6-1.6" stroke="#cbd5e1" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M12 13.5V9.2M12 13.5l3.2 1.8" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>
+        <span class="timer-label">TIME</span>
+        <span id="hud-timer" class="timer-value">02:00</span>
+      </div>
+      <div id="hud-room-sub" class="room-sub">ROOM: SOLO (4/8)</div>
+      <div id="hud-event-banner" class="event-banner hidden">BONUS CHEST SPAWNED IN CENTER!</div>
+    </div>
+
+    <!-- Top-Right: Compact Live Leaderboard + Utility Buttons -->
+    <div id="hud-top-right">
+      <div id="leaderboard-panel" class="hud-panel">
+        <div id="leaderboard-list"></div>
+      </div>
+      <div class="hud-utility-row">
+        <button id="btn-mute" class="icon-btn" title="Toggle Sound" aria-label="Toggle Sound">🔊</button>
+        <button id="btn-leave-match" class="icon-btn" title="Leave to Menu" aria-label="Leave to Menu">✕</button>
+      </div>
+    </div>
+
+    <!-- Bottom-Left: Touch Virtual Joystick (Player Mode) -->
+    <div id="joystick-zone" class="control-zone">
+      <div id="joystick-base">
+        <span class="joy-arrow joy-up">▲</span>
+        <span class="joy-arrow joy-down">▼</span>
+        <span class="joy-arrow joy-left">◀</span>
+        <span class="joy-arrow joy-right">▶</span>
+        <div id="joystick-knob"></div>
+      </div>
+    </div>
+
+    <!-- Bottom-Right: Large FIRE Button with Reload Cooldown Ring (Player Mode) -->
+    <div id="fire-zone" class="control-zone">
+      <button id="btn-fire" type="button" aria-label="Fire Shotgun">
+        <svg class="reload-ring" viewBox="0 0 120 120">
+          <circle class="reload-track" cx="60" cy="60" r="54"></circle>
+          <circle id="reload-progress" class="reload-progress" cx="60" cy="60" r="54"></circle>
+        </svg>
+        <div class="fire-inner">
+          <!-- Shotgun Shell Icon -->
+          <svg class="shell-icon" viewBox="0 0 64 64" width="44" height="44">
+            <g transform="rotate(-42 32 32)">
+              <rect x="22" y="8" width="20" height="32" rx="3" fill="#dc2626" stroke="#1e1b18" stroke-width="3"/>
+              <rect x="25" y="11" width="5" height="26" rx="1.5" fill="#f87171" opacity="0.65"/>
+              <rect x="22" y="38" width="20" height="14" rx="1.5" fill="#eab308" stroke="#1e1b18" stroke-width="3"/>
+              <rect x="20" y="49" width="24" height="5" rx="2" fill="#facc15" stroke="#1e1b18" stroke-width="3"/>
+            </g>
+          </svg>
+          <span class="fire-text">FIRE</span>
+        </div>
+      </button>
+    </div>
+
+    <!-- Desktop Controls Hint (auto-fades or sits subtly at bottom center on desktop) -->
+    <div id="desktop-hint">WASD / Arrows: Move &nbsp;•&nbsp; Mouse: Aim &nbsp;•&nbsp; Click / Space: Shotgun</div>
+  </div>
+
+  <!-- ==================== START MENU OVERLAY ==================== -->
+  <div id="menu-overlay" class="modal-backdrop">
+    <div class="menu-card">
+      <div class="game-logo">
+        <div class="logo-crown">👑</div>
+        <h1>MAZE <span>COMBAT</span></h1>
+        <p class="tagline">3D Top-Down Shotgun Coin Heist</p>
+      </div>
+
+      <!-- Mode Tabs -->
+      <div class="mode-tabs">
+        <button class="tab-btn active" data-tab="solo">⚔️ Single Player vs CPU</button>
+        <button class="tab-btn" data-tab="online">🌐 Online Multiplayer</button>
+      </div>
+
+      <!-- Shared Player Identity Section -->
+      <div id="identity-section" class="form-section">
+        <div class="input-row">
+          <div class="field">
+            <label for="input-name">YOUR CALLSIGN</label>
+            <input id="input-name" type="text" maxlength="12" value="PLAYER 1" placeholder="Enter nickname..." autocomplete="off" />
+          </div>
+          <div class="field color-field">
+            <label>FIGHTER COLOR</label>
+            <div id="color-picker" class="color-swatches"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 1: SINGLE PLAYER VS CPU -->
+      <div id="tab-solo" class="tab-panel active">
+        <div class="field">
+          <label for="bot-count-slider">CPU OPPONENTS: <strong id="bot-count-label">3 Bots</strong></label>
+          <input id="bot-count-slider" type="range" min="1" max="5" step="1" value="3" />
+          <div class="range-ticks"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span></div>
+        </div>
+
+        <div class="rules-strip">
+          <span>🪙 Collect &amp; Steal Coins</span>
+          <span>💥 4-Pellet Shotgun</span>
+          <span>⏱️ 2:00 Match</span>
+        </div>
+
+        <button id="btn-start-solo" class="primary-btn">START MATCH</button>
+      </div>
+
+      <!-- TAB 2: ONLINE MULTIPLAYER (SUPABASE REALTIME) -->
+      <div id="tab-online" class="tab-panel">
+        <div id="supabase-warning" class="notice-box hidden">
+          <strong>Supabase keys not configured yet.</strong> Paste your <code>SUPABASE_URL</code> and <code>SUPABASE_PUBLISHABLE_KEY</code> at the top of <code>game.js</code> to enable live online rooms. Single Player works right away!
+        </div>
+
+        <div class="online-grid">
+          <!-- Create Room (Host) -->
+          <div class="online-card">
+            <h3>HOST A ROOM</h3>
+            <p class="small-desc">Generates a 6-digit invite code &amp; acts as match referee.</p>
+
+            <div class="host-mode-toggle" role="radiogroup" aria-label="Host Mode">
+              <label class="radio-pill active" id="opt-host-play">
+                <input type="radio" name="host-role" value="player" checked />
+                <span>🎮 Play as Player</span>
+              </label>
+              <label class="radio-pill" id="opt-host-spec">
+                <input type="radio" name="host-role" value="spectator" />
+                <span>📺 Spectator Mode <small>(Full Map)</small></span>
+              </label>
+            </div>
+
+            <button id="btn-create-room" class="primary-btn">CREATE ROOM</button>
+          </div>
+
+          <!-- Join Room -->
+          <div class="online-card">
+            <h3>JOIN A ROOM</h3>
+            <p class="small-desc">Enter your friend's 6-digit numeric invitation code.</p>
+
+            <div class="field">
+              <label for="input-room-code">6-DIGIT ROOM CODE</label>
+              <input id="input-room-code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="e.g. 482910" autocomplete="off" />
+            </div>
+
+            <button id="btn-join-room" class="secondary-btn">JOIN ROOM</button>
+          </div>
+        </div>
+        <div id="online-error" class="error-text hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MULTIPLAYER LOBBY WAITING ROOM ==================== -->
+  <div id="lobby-overlay" class="modal-backdrop hidden">
+    <div class="menu-card lobby-card">
+      <div class="lobby-header">
+        <div>
+          <span class="lobby-badge" id="lobby-role-badge">HOST LOBBY</span>
+          <h2>ROOM <span id="lobby-code-display" class="code-digits">------</span></h2>
+        </div>
+        <button id="btn-copy-code" class="copy-btn">📋 Copy Code</button>
+      </div>
+
+      <div id="lobby-host-controls" class="lobby-host-bar hidden">
+        <div class="host-toggle-inline">
+          <label class="switch-label">
+            <input type="checkbox" id="lobby-spectator-checkbox" />
+            <span>Spectator Mode (Do Not Play — Show Full Map)</span>
+          </label>
+        </div>
+        <div class="host-bots-inline">
+          <label for="lobby-bot-select">Fill CPU Bots:</label>
+          <select id="lobby-bot-select">
+            <option value="0" selected>0 Bots</option>
+            <option value="1">1 Bot</option>
+            <option value="2">2 Bots</option>
+            <option value="3">3 Bots</option>
+            <option value="4">4 Bots</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="roster-section">
+        <div class="roster-title">
+          <span>CONNECTED PLAYERS</span>
+          <span id="lobby-count">1 / 8</span>
+        </div>
+        <div id="lobby-roster" class="roster-grid"></div>
+      </div>
+
+      <p id="lobby-status-msg" class="lobby-status">Waiting for players to join...</p>
+
+      <div class="lobby-actions">
+        <button id="btn-leave-lobby" class="ghost-btn">Leave Room</button>
+        <button id="btn-host-start" class="primary-btn hidden">START MATCH</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MATCH END / PODIUM MODAL ==================== -->
+  <div id="results-overlay" class="modal-backdrop hidden">
+    <div class="menu-card results-card">
+      <div class="results-trophy">🏆</div>
+      <h2 id="results-title">TIME'S UP!</h2>
+      <p id="results-winner" class="winner-banner">YELLOW WINS WITH 38 COINS!</p>
+
+      <div id="podium-top3" class="podium-row"></div>
+      <div id="results-table" class="results-table"></div>
+
+      <div class="results-actions">
+        <button id="btn-results-menu" class="ghost-btn">Main Menu</button>
+        <button id="btn-play-again" class="primary-btn">PLAY AGAIN</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="game.js"></script>
+</body>
+</html>
