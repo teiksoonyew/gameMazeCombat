@@ -311,6 +311,24 @@ html, body {
   animation: bannerPop 0.35s ease;
 }
 
+.event-banner.boss-alert {
+  background: linear-gradient(90deg, rgba(185, 28, 28, 0.96), rgba(239, 68, 68, 0.96), rgba(185, 28, 28, 0.96));
+  color: #ffffff;
+  border: 1.5px solid #fca5a5;
+  box-shadow: 0 0 22px rgba(239, 68, 68, 0.75);
+}
+
+.boss-tag .player-tag-main {
+  font-size: 15px;
+  color: #ff4d4d;
+  letter-spacing: 0.9px;
+}
+
+.icon-btn.muted {
+  opacity: 0.52;
+  filter: grayscale(0.7);
+}
+
 @keyframes bannerPop {
   from { transform: scale(0.85); opacity: 0; }
   to   { transform: scale(1); opacity: 1; }
@@ -589,11 +607,11 @@ html, body {
 
 .menu-card {
   width: 100%;
-  max-width: 580px;
+  max-width: 640px;
   background: linear-gradient(180deg, #1e293b 0%, #111827 100%);
   border: 3px solid #475569;
   border-radius: 16px;
-  padding: 24px 26px;
+  padding: 20px 24px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
@@ -715,42 +733,103 @@ html, body {
   border-color: var(--gold);
 }
 
-.color-swatches {
+.selected-char-pill {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: rgba(250, 204, 21, 0.18);
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  color: #fde047;
+  font-size: 11px;
+  letter-spacing: 0.8px;
+}
+
+.character-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 7px;
+  gap: 8px;
 }
 
-.color-swatch {
-  height: 30px;
-  border-radius: 7px;
-  border: 2.5px solid rgba(15, 23, 42, 0.8);
-  cursor: pointer;
-  transition: transform 0.12s ease, box-shadow 0.12s ease;
+.char-card {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 4px 5px;
+  border-radius: 10px;
+  border: 2px solid #334155;
+  background: linear-gradient(180deg, rgba(30, 41, 59, 0.9), rgba(15, 23, 42, 0.95));
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  color: #e2e8f0;
+  font-family: var(--font-display);
 }
 
-.color-swatch:hover {
-  transform: scale(1.07);
+.char-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--char-accent, #94a3b8);
 }
 
-.color-swatch.selected {
-  border-color: #ffffff;
-  box-shadow: 0 0 0 2px #0f172a, 0 0 12px rgba(255, 255, 255, 0.7);
-  transform: scale(1.08);
+.char-card.selected {
+  border-color: var(--char-accent, #facc15);
+  background: radial-gradient(circle at 50% 35%, color-mix(in srgb, var(--char-accent, #facc15) 26%, #1e293b), #0f172a);
+  box-shadow: 0 0 0 2px #0f172a, 0 0 14px color-mix(in srgb, var(--char-accent, #facc15) 65%, transparent);
+  transform: translateY(-2px);
 }
 
-.color-swatch.selected::after {
+.char-card.selected::after {
   content: '✓';
   position: absolute;
-  inset: 0;
+  top: 4px;
+  right: 5px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--char-accent, #facc15);
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 900;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #ffffff;
-  font-weight: 900;
-  font-size: 14px;
-  text-shadow: 0 1px 3px #000;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
+.char-avatar {
+  width: 62px;
+  height: 62px;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.55));
+  pointer-events: none;
+}
+
+.char-name {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.roster-avatar {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1.5px solid var(--char-accent, #64748b);
+  flex-shrink: 0;
+}
+
+.podium-avatar {
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.65));
 }
 
 input[type="range"] {
@@ -1164,6 +1243,17 @@ input[type="range"] {
 @media (max-width: 760px) {
   .input-row, .online-grid {
     grid-template-columns: 1fr;
+  }
+  .character-grid {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+  }
+  .char-avatar {
+    width: 48px;
+    height: 48px;
+  }
+  .char-name {
+    font-size: 10px;
   }
   .menu-card {
     padding: 18px 16px;

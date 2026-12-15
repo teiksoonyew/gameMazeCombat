@@ -13,7 +13,8 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
       }
     }
   </script>
@@ -76,7 +77,8 @@
         <div id="leaderboard-list"></div>
       </div>
       <div class="hud-utility-row">
-        <button id="btn-mute" class="icon-btn" title="Toggle Sound" aria-label="Toggle Sound">🔊</button>
+        <button id="btn-music" class="icon-btn" title="Toggle Music" aria-label="Toggle Music">🎵</button>
+        <button id="btn-mute" class="icon-btn" title="Toggle Sound Effects" aria-label="Toggle Sound Effects">🔊</button>
         <button id="btn-leave-match" class="icon-btn" title="Leave to Menu" aria-label="Leave to Menu">✕</button>
       </div>
     </div>
@@ -133,17 +135,15 @@
         <button class="tab-btn" data-tab="online">🌐 Online Multiplayer</button>
       </div>
 
-      <!-- Shared Player Identity Section -->
+      <!-- Shared Player Identity & 8-Character Roster Section -->
       <div id="identity-section" class="form-section">
-        <div class="input-row">
-          <div class="field">
-            <label for="input-name">YOUR CALLSIGN</label>
-            <input id="input-name" type="text" maxlength="12" value="PLAYER 1" placeholder="Enter nickname..." autocomplete="off" />
-          </div>
-          <div class="field color-field">
-            <label>FIGHTER COLOR</label>
-            <div id="color-picker" class="color-swatches"></div>
-          </div>
+        <div class="field">
+          <label for="input-name">YOUR CALLSIGN</label>
+          <input id="input-name" type="text" maxlength="12" value="TOMMY" placeholder="Enter nickname..." autocomplete="off" />
+        </div>
+        <div class="field roster-picker-field">
+          <label>CHOOSE YOUR CHARACTER <span id="selected-char-label" class="selected-char-pill">P1 • TOMMY</span></label>
+          <div id="color-picker" class="character-grid"></div>
         </div>
       </div>
 

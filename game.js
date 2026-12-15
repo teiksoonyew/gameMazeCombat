@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
 // ============================================================================
 // SUPABASE REALTIME CONFIGURATION (Online Multiplayer)
@@ -41,18 +44,112 @@ const CHEST_FIRST_SPAWN = 16;
 const CHEST_RESPAWN_INTERVAL = 28;
 const CHEST_BONUS_COINS = 8;
 
+const BOSS_SPAWN_TIME = 30;         // Spawns during the final 30 seconds (00:30)
+const BOSS_RADIUS = 0.70;           // Slam & shotgun hitbox radius
+const BOSS_WALL_RADIUS = 0.44;      // Sleek corridor sliding radius (never wedges in halls)
+const BOSS_BASE_SPEED = 5.30;       // Relentless chase right behind player speed (5.4)
+const BOSS_SLOW_MULT = 0.52;        // Slows down to ~52% when shot by a player
+const BOSS_SLOW_DURATION = 0.65;    // Seconds slowed per shotgun blast
+const BOSS_DETECT_RANGE = 16.5;     // Actively locks onto nearby characters within ~8.25 tiles
+const BOSS_HIT_IMMUNITY = 2.8;      // Immunity after a slam so Boss pivots to hunt others!
+const BOSS_KNOCKBACK = 10.5;
+const BOSS_COIN_DROP_RATIO = 0.10;  // Drops 10% of the slammed player's coins
+
 const PLAYER_COLORS = [
-  { id: 'RED',    hex: '#ef4444', num: 0xef4444, dark: 0x991b1b, hat: 'bandana' },
-  { id: 'BLUE',   hex: '#3b82f6', num: 0x3b82f6, dark: 0x1d4ed8, hat: 'cap' },
-  { id: 'GREEN',  hex: '#22c55e', num: 0x22c55e, dark: 0x15803d, hat: 'helmet' },
-  { id: 'YELLOW', hex: '#facc15', num: 0xfacc15, dark: 0xb45309, hat: 'hardhat' },
-  { id: 'PURPLE', hex: '#a855f7', num: 0xa855f7, dark: 0x6b21a8, hat: 'hood' },
-  { id: 'ORANGE', hex: '#f97316', num: 0xf97316, dark: 0xc2410c, hat: 'explorer' },
-  { id: 'CYAN',   hex: '#06b6d4', num: 0x06b6d4, dark: 0x0e7490, hat: 'bandana' },
-  { id: 'PINK',   hex: '#ec4899', num: 0xec4899, dark: 0xbe185d, hat: 'cap' },
+  {
+    id: 'TOMMY',
+    name: 'Tommy',
+    hex: '#ef4444',
+    num: 0xef4444,
+    dark: 0x991b1b,
+    hat: 'bandana',
+    glb: 'Character/Roster/P1_Tommy.glb',
+    portrait: 'Character/Roster/P1_Tommy.png',
+    topY: 1.26,
+  },
+  {
+    id: 'LILY',
+    name: 'Lily',
+    hex: '#2dd4bf',
+    num: 0x2dd4bf,
+    dark: 0x0f766e,
+    hat: 'cap',
+    glb: 'Character/Roster/P2_Lily.glb',
+    portrait: 'Character/Roster/P2_Lily.png',
+    topY: 1.24,
+  },
+  {
+    id: 'SOPHIE',
+    name: 'Princess Sophie',
+    hex: '#f472b6',
+    num: 0xf472b6,
+    dark: 0xbe185d,
+    hat: 'cap',
+    glb: 'Character/Roster/P3_PrincessSophie.glb',
+    portrait: 'Character/Roster/P3_PrincessSophie.png',
+    topY: 1.35,
+  },
+  {
+    id: 'REX',
+    name: 'Rex',
+    hex: '#22c55e',
+    num: 0x22c55e,
+    dark: 0x15803d,
+    hat: 'helmet',
+    glb: 'Character/Roster/P4_Rex.glb',
+    portrait: 'Character/Roster/P4_Rex.png',
+    topY: 1.28,
+  },
+  {
+    id: 'BARKLEY',
+    name: 'Barkley',
+    hex: '#3b82f6',
+    num: 0x3b82f6,
+    dark: 0x1d4ed8,
+    hat: 'explorer',
+    glb: 'Character/Roster/P5_Barkley.glb',
+    portrait: 'Character/Roster/P5_Barkley.png',
+    topY: 1.22,
+  },
+  {
+    id: 'FELIX',
+    name: 'Felix',
+    hex: '#a855f7',
+    num: 0xa855f7,
+    dark: 0x6b21a8,
+    hat: 'hood',
+    glb: 'Character/Roster/P6_Felix.glb',
+    portrait: 'Character/Roster/P6_Felix.png',
+    topY: 1.31,
+  },
+  {
+    id: 'SLIME',
+    name: 'Slime',
+    hex: '#facc15',
+    num: 0xfacc15,
+    dark: 0xb45309,
+    hat: 'hardhat',
+    glb: 'Character/Roster/P7_Slime.glb',
+    portrait: 'Character/Roster/P7_Slime.png',
+    topY: 1.33,
+  },
+  {
+    id: 'BUNNY',
+    name: 'Bunny',
+    hex: '#fb923c',
+    num: 0xfb923c,
+    dark: 0xc2410c,
+    hat: 'bandana',
+    glb: 'Character/Roster/P8_Bunny.glb',
+    portrait: 'Character/Roster/P8_Bunny.png',
+    topY: 1.50,
+  },
 ];
 
-const BOT_NAMES = ['BLAZE', 'FROST', 'VIPER', 'GOLDIE', 'SHADOW', 'SPARK', 'CYBER', 'ROXY'];
+const BOT_NAMES = PLAYER_COLORS.map((c) => c.id);
+const AXIS_X = new THREE.Vector3(1, 0, 0);
+const TMP_QUAT = new THREE.Quaternion();
+const TMP_VEC3 = new THREE.Vector3();
 
 // ============================================================================
 // UTILITY FUNCTIONS & DETERMINISTIC RNG
@@ -113,12 +210,22 @@ class SoundFX {
   constructor() {
     this.ctx = null;
     this.muted = false;
+    this.musicMuted = false;
+    this.musicGain = null;
+    this.musicMode = 'off'; // 'off' | 'normal' | 'boss'
+    this.musicTimer = null;
+    this.musicStep = 0;
   }
 
   unlock() {
     if (!this.ctx) {
       const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC) this.ctx = new AC();
+      if (AC) {
+        this.ctx = new AC();
+        this.musicGain = this.ctx.createGain();
+        this.musicGain.gain.value = this.musicMuted ? 0 : 0.24;
+        this.musicGain.connect(this.ctx.destination);
+      }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -128,6 +235,154 @@ class SoundFX {
   toggleMute() {
     this.muted = !this.muted;
     return this.muted;
+  }
+
+  toggleMusic() {
+    this.musicMuted = !this.musicMuted;
+    if (this.musicGain && this.ctx) {
+      this.musicGain.gain.setTargetAtTime(this.musicMuted ? 0 : 0.24, this.ctx.currentTime, 0.05);
+    }
+    return this.musicMuted;
+  }
+
+  startMusic(mode = 'normal') {
+    this.unlock();
+    if (this.musicMode === mode && this.musicTimer) return;
+    this.stopMusic();
+    this.musicMode = mode;
+    this.musicStep = 0;
+
+    // Step duration in ms (16th-note arcade groove: 126 BPM normal, 156 BPM boss!)
+    const stepMs = mode === 'boss' ? 96 : 119;
+    this.playMusicStep();
+    this.musicTimer = setInterval(() => this.playMusicStep(), stepMs);
+  }
+
+  setMusicMode(mode) {
+    if (this.musicMode === mode) return;
+    if (mode === 'off') {
+      this.stopMusic();
+    } else {
+      this.startMusic(mode);
+    }
+  }
+
+  stopMusic() {
+    if (this.musicTimer) {
+      clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+    this.musicMode = 'off';
+  }
+
+  playSynthNote(freq, dur, type, vol, startTime, filterFreq = 2200) {
+    if (!this.ctx || !this.musicGain || !freq) return;
+    const osc = this.ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, startTime);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(filterFreq, startTime);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, startTime);
+    g.gain.linearRampToValueAtTime(vol, startTime + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, startTime + dur);
+
+    osc.connect(filter).connect(g).connect(this.musicGain);
+    osc.start(startTime);
+    osc.stop(startTime + dur + 0.02);
+  }
+
+  playDrum(kind, startTime, vol = 0.28) {
+    if (!this.ctx || !this.musicGain) return;
+    if (kind === 'kick') {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(135, startTime);
+      osc.frequency.exponentialRampToValueAtTime(38, startTime + 0.09);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol, startTime);
+      g.gain.exponentialRampToValueAtTime(0.001, startTime + 0.11);
+      osc.connect(g).connect(this.musicGain);
+      osc.start(startTime);
+      osc.stop(startTime + 0.12);
+    } else {
+      // Crisp hi-hat / snare tick
+      const dur = kind === 'snare' ? 0.08 : 0.032;
+      const len = Math.floor(this.ctx.sampleRate * dur);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(kind === 'snare' ? 1400 : 5200, startTime);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol, startTime);
+      g.gain.exponentialRampToValueAtTime(0.001, startTime + dur);
+      src.connect(hp).connect(g).connect(this.musicGain);
+      src.start(startTime);
+    }
+  }
+
+  playMusicStep() {
+    if (!this.ctx || this.musicMuted || this.musicMode === 'off') return;
+    if (this.ctx.state !== 'running') return;
+
+    const now = this.ctx.currentTime + 0.01;
+    const step = this.musicStep % 32;
+    this.musicStep++;
+
+    if (this.musicMode === 'normal') {
+      // Upbeat, adventurous D-minor / F-major arcade dungeon groove
+      const bass = [
+        146.83, 0, 146.83, 0, 220.0, 0, 174.61, 0,
+        130.81, 0, 130.81, 0, 196.0, 0, 164.81, 0,
+        116.54, 0, 116.54, 0, 174.61, 0, 146.83, 0,
+        130.81, 0, 146.83, 0, 164.81, 0, 196.0, 0,
+      ];
+      const lead = [
+        587.33, 0, 659.25, 698.46, 0, 587.33, 440.0, 0,
+        523.25, 0, 587.33, 659.25, 0, 523.25, 392.0, 0,
+        466.16, 0, 523.25, 587.33, 0, 698.46, 659.25, 0,
+        587.33, 523.25, 440.0, 0, 523.25, 587.33, 659.25, 0,
+      ];
+      const chord = [293.66, 261.63, 233.08, 261.63][Math.floor(step / 8)];
+
+      if (bass[step]) this.playSynthNote(bass[step], 0.16, 'triangle', 0.36, now, 900);
+      if (lead[step]) this.playSynthNote(lead[step], 0.14, 'square', 0.14, now, 1800);
+      if (step % 4 === 2) this.playSynthNote(chord, 0.11, 'triangle', 0.10, now, 1200);
+
+      if (step % 4 === 0) this.playDrum('kick', now, 0.30);
+      if (step % 8 === 4) this.playDrum('snare', now, 0.14);
+      if (step % 2 === 1) this.playDrum('hat', now, 0.06);
+    } else {
+      // Intense Boss Chase Mode! Fast, dark driving Phrygian/minor synth tension
+      const bass = [
+        110.0, 110.0, 0, 110.0, 116.54, 0, 110.0, 98.0,
+        110.0, 110.0, 0, 130.81, 123.47, 0, 116.54, 98.0,
+        87.31, 87.31, 0, 87.31, 98.0, 0, 110.0, 0,
+        82.41, 82.41, 98.0, 110.0, 116.54, 110.0, 98.0, 82.41,
+      ];
+      const lead = [
+        440.0, 0, 466.16, 440.0, 523.25, 0, 466.16, 440.0,
+        587.33, 0, 523.25, 466.16, 440.0, 0, 392.0, 0,
+        349.23, 0, 440.0, 466.16, 523.25, 0, 587.33, 659.25,
+        698.46, 659.25, 587.33, 523.25, 466.16, 440.0, 392.0, 329.63,
+      ];
+
+      if (bass[step]) this.playSynthNote(bass[step], 0.11, 'sawtooth', 0.25, now, 750);
+      if (lead[step]) this.playSynthNote(lead[step], 0.10, 'square', 0.17, now, 2400);
+
+      if (step % 4 === 0 || step % 16 === 10) this.playDrum('kick', now, 0.40);
+      if (step % 4 === 2) this.playDrum('snare', now, 0.18);
+      this.playDrum('hat', now, step % 2 === 0 ? 0.08 : 0.045);
+    }
   }
 
   playShotgun(volume = 0.28) {
@@ -231,6 +486,69 @@ class SoundFX {
     osc.connect(gain).connect(this.ctx.destination);
     osc.start(now);
     osc.stop(now + 0.06);
+  }
+
+  playMonsterRoar() {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Deep growling sawtooth sweep
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.exponentialRampToValueAtTime(48, now + 0.72);
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(650, now);
+    filter.frequency.exponentialRampToValueAtTime(180, now + 0.72);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.32, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.76);
+    osc.connect(filter).connect(g).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.78);
+
+    // Growl sub-harmonics
+    const osc2 = this.ctx.createOscillator();
+    osc2.type = 'square';
+    osc2.frequency.setValueAtTime(75, now);
+    osc2.frequency.exponentialRampToValueAtTime(34, now + 0.65);
+    const g2 = this.ctx.createGain();
+    g2.gain.setValueAtTime(0.18, now);
+    g2.gain.exponentialRampToValueAtTime(0.001, now + 0.68);
+    osc2.connect(filter).connect(g2).connect(this.ctx.destination);
+    osc2.start(now);
+    osc2.stop(now + 0.7);
+  }
+
+  playArmorClang() {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.exponentialRampToValueAtTime(175, now + 0.14);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    osc.connect(g).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.16);
+  }
+
+  playMonsterSlam() {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(125, now);
+    osc.frequency.exponentialRampToValueAtTime(30, now + 0.28);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.34, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.30);
+    osc.connect(g).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.32);
+    this.playCoin(-3);
   }
 }
 
@@ -736,12 +1054,112 @@ function createCharacterMesh(colorSpec) {
   return {
     root,
     body,
+    isGlb: false,
     leftFoot,
     rightFoot,
     gunPivot,
+    weaponNode: null,
+    bones: null,
+    restQ: null,
     baseRing,
     crown,
+    crownBaseY: 1.62,
+    labelBaseY: 1.60,
+    labelCrownY: 2.02,
     flashMats: [suitMat, skinMat, darkMat],
+  };
+}
+
+function createRosterCharacterRig(colorSpec, templateScene) {
+  if (!templateScene) {
+    return createCharacterMesh(colorSpec);
+  }
+
+  const root = new THREE.Group();
+
+  // Ground shadow & colored base ring
+  const shadow = new THREE.Mesh(
+    new THREE.CircleGeometry(0.48, 20),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.4, depthWrite: false })
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.02;
+  root.add(shadow);
+
+  const baseRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.45, 0.56, 24),
+    new THREE.MeshBasicMaterial({
+      color: colorSpec.num,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  baseRing.rotation.x = -Math.PI / 2;
+  baseRing.position.y = 0.03;
+  root.add(baseRing);
+
+  // Body pivot that rotates toward aim direction (+Z forward)
+  const body = new THREE.Group();
+  root.add(body);
+
+  const model = SkeletonUtils.clone(templateScene);
+  const modelScale = 1.24;
+  model.scale.setScalar(modelScale);
+  model.position.y = 0.068; // Align shoes cleanly on ground y = 0
+  body.add(model);
+
+  const bones = {};
+  const restQ = {};
+  const flashMats = [];
+  let weaponNode = null;
+  let pelvisBaseY = 0.36;
+
+  model.traverse((obj) => {
+    if (obj.isBone || ['Pelvis', 'Spine', 'Head', 'Thigh_L', 'Shin_L', 'Thigh_R', 'Shin_R', 'UpperArm_L', 'Forearm_L', 'UpperArm_R', 'Forearm_R'].includes(obj.name)) {
+      bones[obj.name] = obj;
+      restQ[obj.name] = obj.quaternion.clone();
+      if (obj.name === 'Pelvis') pelvisBaseY = obj.position.y;
+    }
+    if (obj.name && obj.name.endsWith('_Weapon')) {
+      weaponNode = obj;
+    }
+    if (obj.isMesh) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+      // Clone material per instance so hit-flash only affects this player
+      const cloneMat = (m) => {
+        const cm = m.clone();
+        if (cm.emissive) flashMats.push(cm);
+        return cm;
+      };
+      obj.material = Array.isArray(obj.material) ? obj.material.map(cloneMat) : cloneMat(obj.material);
+    }
+  });
+
+  // Floating Golden Crown positioned above this character's specific height (e.g. tall bunny ears)
+  const topWorldY = (colorSpec.topY || 1.3) * modelScale + 0.06;
+  const crownBaseY = topWorldY + 0.16;
+  const crown = createCrownMesh();
+  crown.position.y = crownBaseY;
+  crown.visible = false;
+  root.add(crown);
+
+  return {
+    root,
+    body,
+    isGlb: true,
+    bones,
+    restQ,
+    pelvisBaseY,
+    weaponNode,
+    baseRing,
+    crown,
+    crownBaseY,
+    labelBaseY: topWorldY + 0.24,
+    labelCrownY: crownBaseY + 0.38,
+    flashMats,
   };
 }
 
@@ -832,6 +1250,162 @@ function createTreasureChestMesh() {
   return g;
 }
 
+function createBossMonsterMesh() {
+  const root = new THREE.Group();
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: 0x3b1219,
+    roughness: 0.62,
+    metalness: 0.25,
+  });
+  const armorMat = new THREE.MeshStandardMaterial({
+    color: 0x1e1b24,
+    roughness: 0.45,
+    metalness: 0.55,
+  });
+  const lavaMat = new THREE.MeshStandardMaterial({
+    color: 0xff4500,
+    emissive: 0xff3b00,
+    emissiveIntensity: 0.95,
+    roughness: 0.3,
+  });
+  const hornMat = new THREE.MeshStandardMaterial({
+    color: 0xe7d9b9,
+    roughness: 0.5,
+  });
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0xfff04d });
+
+  // Ground shadow & pulsing red danger aura ring
+  const shadow = new THREE.Mesh(
+    new THREE.CircleGeometry(0.82, 24),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.52, depthWrite: false })
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.02;
+  root.add(shadow);
+
+  const aura = new THREE.Mesh(
+    new THREE.RingGeometry(0.74, 1.05, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0xef4444,
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  aura.rotation.x = -Math.PI / 2;
+  aura.position.y = 0.04;
+  root.add(aura);
+
+  const body = new THREE.Group();
+  root.add(body);
+
+  // Heavy Stomping Legs
+  const legGeo = new THREE.BoxGeometry(0.36, 0.55, 0.42);
+  const leftLeg = new THREE.Mesh(legGeo, armorMat);
+  leftLeg.position.set(-0.28, 0.28, 0);
+  leftLeg.castShadow = true;
+  const rightLeg = new THREE.Mesh(legGeo, armorMat);
+  rightLeg.position.set(0.28, 0.28, 0);
+  rightLeg.castShadow = true;
+  body.add(leftLeg, rightLeg);
+
+  // Massive Armored Torso + Glowing Magma Core
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.92, 0.78), bodyMat);
+  torso.position.y = 0.96;
+  torso.castShadow = true;
+  body.add(torso);
+
+  const magmaCore = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.46, 0.82), lavaMat);
+  magmaCore.position.y = 0.98;
+  body.add(magmaCore);
+
+  // Spiked Shoulder Pauldrons
+  [-0.66, 0.66].forEach((sx) => {
+    const pauldron = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.36, 0.52), armorMat);
+    pauldron.position.set(sx, 1.32, 0);
+    pauldron.castShadow = true;
+    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.34, 5), hornMat);
+    spike.position.set(sx * 1.08, 1.62, 0);
+    spike.rotation.z = sx > 0 ? -0.35 : 0.35;
+    body.add(pauldron, spike);
+  });
+
+  // Huge Clawed Arms (pivot at shoulders for stomping & slam swings)
+  const makeArm = (side) => {
+    const piv = new THREE.Group();
+    piv.position.set(side * 0.7, 1.18, 0.08);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.68, 0.34), bodyMat);
+    arm.position.set(0, -0.32, 0.14);
+    arm.rotation.x = -0.35;
+    arm.castShadow = true;
+    const fist = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.3, 0.38), armorMat);
+    fist.position.set(0, -0.62, 0.28);
+    fist.castShadow = true;
+    // Glowing claws
+    for (let c = -1; c <= 1; c++) {
+      const claw = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.2, 4), lavaMat);
+      claw.rotation.x = Math.PI * 0.75;
+      claw.position.set(c * 0.1, -0.72, 0.44);
+      piv.add(claw);
+    }
+    piv.add(arm, fist);
+    return piv;
+  };
+  const leftArm = makeArm(-1);
+  const rightArm = makeArm(1);
+  body.add(leftArm, rightArm);
+
+  // Fierce Horned Head
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.66, 0.72), bodyMat);
+  head.position.set(0, 1.72, 0.1);
+  head.castShadow = true;
+  body.add(head);
+
+  // Angry Brow & Glowing Eyes (+Z forward)
+  const brow = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.14, 0.22), armorMat);
+  brow.position.set(0, 1.88, 0.42);
+  const leftEye = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.08), eyeMat);
+  leftEye.position.set(-0.19, 1.76, 0.45);
+  const rightEye = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.08), eyeMat);
+  rightEye.position.set(0.19, 1.76, 0.45);
+  // Glowing fiery maw / fangs
+  const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.16, 0.08), lavaMat);
+  mouth.position.set(0, 1.52, 0.44);
+  body.add(brow, leftEye, rightEye, mouth);
+
+  // Giant Curved Horns
+  [-1, 1].forEach((side) => {
+    const hornBase = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.56, 6), hornMat);
+    hornBase.position.set(side * 0.44, 2.02, 0.08);
+    hornBase.rotation.z = -side * 0.65;
+    hornBase.rotation.x = 0.25;
+    const hornTip = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.42, 6), hornMat);
+    hornTip.position.set(side * 0.64, 2.26, 0.22);
+    hornTip.rotation.z = -side * 0.18;
+    hornTip.rotation.x = 0.35;
+    body.add(hornBase, hornTip);
+  });
+
+  // Ominous red-orange boss glow light
+  const bossLight = new THREE.PointLight(0xff3b00, 3.6, 11.5, 1.4);
+  bossLight.position.set(0, 1.6, 0.4);
+  root.add(bossLight);
+
+  return {
+    root,
+    body,
+    leftLeg,
+    rightLeg,
+    leftArm,
+    rightArm,
+    aura,
+    bossLight,
+    flashMats: [bodyMat, armorMat],
+  };
+}
+
 // ============================================================================
 // MAIN GAME ENGINE
 // ============================================================================
@@ -863,6 +1437,7 @@ class MazeCombatGame {
       joyKnob: document.getElementById('joystick-knob'),
       inputName: document.getElementById('input-name'),
       colorPicker: document.getElementById('color-picker'),
+      selectedCharLabel: document.getElementById('selected-char-label'),
       botSlider: document.getElementById('bot-count-slider'),
       botLabel: document.getElementById('bot-count-label'),
       supabaseWarn: document.getElementById('supabase-warning'),
@@ -909,9 +1484,15 @@ class MazeCombatGame {
     this.pellets = [];
     this.particles = [];
     this.flyingCoins = [];
+    this.droppedCoinArcs = [];
     this.floatPopups = [];
     this.torchFlames = [];
     this.torchLights = [];
+
+    this.boss = null;
+    this.bossSpawned = false;
+    this.shakeTimer = 0;
+    this.shakeIntensity = 0;
 
     this.bonusChest = null; // { x, z, mesh, active }
     this.chestTimer = CHEST_FIRST_SPAWN;
@@ -932,7 +1513,14 @@ class MazeCombatGame {
     this.fireHeld = false;
     this.wantFireOnce = false;
 
-    // Three.js Setup
+    // Three.js Setup & Preload 8 Rigged Roster GLBs (with Draco decompression)
+    this.gltfLoader = new GLTFLoader();
+    const dracoLoader = new DRACOLoader();
+    dracoLoader.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/');
+    this.gltfLoader.setDRACOLoader(dracoLoader);
+    this.charTemplates = new Array(PLAYER_COLORS.length).fill(null);
+    this.rosterReadyPromise = this.preloadCharacterRoster();
+
     this.initThree();
     this.initUI();
     this.initControls();
@@ -1034,9 +1622,14 @@ class MazeCombatGame {
     this.pellets = [];
     this.particles = [];
     this.flyingCoins = [];
+    this.droppedCoinArcs = [];
     this.floatPopups = [];
     this.torchFlames = [];
     this.torchLights = [];
+    this.boss = null;
+    this.bossSpawned = false;
+    this.shakeTimer = 0;
+    this.shakeIntensity = 0;
     this.bonusChest = null;
     this.nextCoinId = 1;
 
@@ -1193,21 +1786,58 @@ class MazeCombatGame {
   }
 
   // --------------------------------------------------------------------------
+  // PRELOAD ALL 8 CHARACTER ROSTER GLB MODELS
+  // --------------------------------------------------------------------------
+  preloadCharacterRoster() {
+    const loads = PLAYER_COLORS.map(
+      (charSpec, idx) =>
+        new Promise((resolve) => {
+          this.gltfLoader.load(
+            charSpec.glb,
+            (gltf) => {
+              this.charTemplates[idx] = gltf.scene;
+              resolve();
+            },
+            undefined,
+            (err) => {
+              console.warn(`Could not load ${charSpec.glb}, using fallback mesh:`, err);
+              resolve();
+            }
+          );
+        })
+    );
+    return Promise.all(loads);
+  }
+
+  // --------------------------------------------------------------------------
   // UI BINDINGS & MENU FLOW
   // --------------------------------------------------------------------------
   initUI() {
-    // Populate 8 color swatches
-    PLAYER_COLORS.forEach((col, idx) => {
+    // Populate 8 playable Character Roster cards with portraits
+    const defaultNames = new Set(PLAYER_COLORS.map((c) => c.id).concat(['PLAYER 1', '']));
+    PLAYER_COLORS.forEach((charSpec, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'color-swatch' + (idx === this.selectedColorIdx ? ' selected' : '');
-      btn.style.background = col.hex;
-      btn.title = col.id;
+      btn.className = 'char-card' + (idx === this.selectedColorIdx ? ' selected' : '');
+      btn.style.setProperty('--char-accent', charSpec.hex);
+      btn.title = `P${idx + 1} ${charSpec.name}`;
+      btn.innerHTML = `
+        <img class="char-avatar" src="${charSpec.portrait}" alt="${this.escapeHtml(charSpec.name)}" loading="eager" />
+        <span class="char-name">${this.escapeHtml(charSpec.name)}</span>
+      `;
       btn.addEventListener('click', () => {
         this.selectedColorIdx = idx;
-        this.ui.colorPicker.querySelectorAll('.color-swatch').forEach((el, i) => {
+        this.ui.colorPicker.querySelectorAll('.char-card').forEach((el, i) => {
           el.classList.toggle('selected', i === idx);
         });
+        if (this.ui.selectedCharLabel) {
+          this.ui.selectedCharLabel.textContent = `P${idx + 1} • ${charSpec.name.toUpperCase()}`;
+        }
+        // Auto-update callsign if player hasn't typed a custom nickname
+        const curName = (this.ui.inputName.value || '').trim().toUpperCase();
+        if (defaultNames.has(curName)) {
+          this.ui.inputName.value = charSpec.id;
+        }
       });
       this.ui.colorPicker.appendChild(btn);
     });
@@ -1284,10 +1914,17 @@ class MazeCombatGame {
     });
 
     // In-game utility buttons
+    document.getElementById('btn-music').addEventListener('click', (e) => {
+      sfx.unlock();
+      const musicMuted = sfx.toggleMusic();
+      e.currentTarget.classList.toggle('muted', musicMuted);
+      e.currentTarget.title = musicMuted ? 'Unmute Music' : 'Mute Music';
+    });
     document.getElementById('btn-mute').addEventListener('click', (e) => {
       sfx.unlock();
       const muted = sfx.toggleMute();
       e.currentTarget.textContent = muted ? '🔇' : '🔊';
+      e.currentTarget.classList.toggle('muted', muted);
     });
     document.getElementById('btn-leave-match').addEventListener('click', () => this.leaveToMenu());
 
@@ -1421,13 +2058,14 @@ class MazeCombatGame {
 
   getPlayerNickname() {
     const raw = (this.ui.inputName.value || '').trim().toUpperCase();
-    return raw.slice(0, 12) || 'PLAYER 1';
+    return raw.slice(0, 12) || PLAYER_COLORS[this.selectedColorIdx].id;
   }
 
   // --------------------------------------------------------------------------
   // SINGLE PLAYER STARTUP
   // --------------------------------------------------------------------------
-  startSinglePlayer() {
+  async startSinglePlayer() {
+    await this.rosterReadyPromise;
     this.cleanupNetwork();
     this.isOnline = false;
     this.isHost = true;
@@ -1561,8 +2199,9 @@ class MazeCombatGame {
     });
 
     // Broadcast: Host starts match for everyone
-    this.channel.on('broadcast', { event: 'match_start' }, ({ payload }) => {
+    this.channel.on('broadcast', { event: 'match_start' }, async ({ payload }) => {
       if (this.isHost) return;
+      await this.rosterReadyPromise;
       this.beginMatch(payload.seed, payload.participants, payload.coins);
     });
 
@@ -1629,8 +2268,11 @@ class MazeCombatGame {
       const col = PLAYER_COLORS[p.colorIdx % PLAYER_COLORS.length];
       const item = document.createElement('div');
       item.className = 'roster-item';
+      const avatarHtml = p.isSpectator
+        ? `<span class="roster-dot" style="background:#94a3b8"></span>`
+        : `<img class="roster-avatar" style="--char-accent:${col.hex}" src="${col.portrait}" alt="${this.escapeHtml(col.name)}" />`;
       item.innerHTML = `
-        <span class="roster-dot" style="background:${p.isSpectator ? '#94a3b8' : col.hex}"></span>
+        ${avatarHtml}
         <span>${this.escapeHtml(p.name)}</span>
         <span class="roster-tag">${p.isSpectator ? '📺 SPECTATOR' : p.isHost ? 'HOST' : 'READY'}</span>
       `;
@@ -1644,8 +2286,9 @@ class MazeCombatGame {
     }
   }
 
-  hostStartOnlineMatch() {
+  async hostStartOnlineMatch() {
     if (!this.isHost || !this.channel) return;
+    await this.rosterReadyPromise;
 
     const peers = Array.from(this.lobbyPeers.values()).filter((p) => !p.isSpectator).slice(0, 8);
     const usedColors = new Set();
@@ -1711,6 +2354,7 @@ class MazeCombatGame {
 
   leaveToMenu() {
     this.cleanupNetwork();
+    sfx.stopMusic();
     this.mode = 'menu';
     this.isOnline = false;
     this.isSpectator = false;
@@ -1728,7 +2372,8 @@ class MazeCombatGame {
     this.buildArena(seed);
 
     this.mode = 'playing';
-    this.timeLeft = MATCH_DURATION;
+    const fastBossTest = new URLSearchParams(window.location.search).has('boss');
+    this.timeLeft = fastBossTest ? BOSS_SPAWN_TIME + 3 : MATCH_DURATION;
     this.lastCountdownTick = 11;
     this.chestTimer = CHEST_FIRST_SPAWN;
     this.coinRespawnTimer = 2.4;
@@ -1784,11 +2429,13 @@ class MazeCombatGame {
     }
 
     this.updateLeaderboardUI(true);
+    sfx.startMusic('normal');
   }
 
   spawnPlayer(cfg) {
-    const colorSpec = PLAYER_COLORS[cfg.colorIdx % PLAYER_COLORS.length];
-    const rig = createCharacterMesh(colorSpec);
+    const idx = cfg.colorIdx % PLAYER_COLORS.length;
+    const colorSpec = PLAYER_COLORS[idx];
+    const rig = createRosterCharacterRig(colorSpec, this.charTemplates[idx]);
     rig.root.position.set(cfg.x, 0, cfg.z);
 
     if (cfg.id === this.localId) {
@@ -1832,6 +2479,7 @@ class MazeCombatGame {
       lastHitShotId: null,
       lastHitShotUntil: 0,
       flashTimer: 0,
+      bossImmunityUntil: 0,
       recoil: 0,
       walkPhase: 0,
       rig,
@@ -1953,10 +2601,379 @@ class MazeCombatGame {
     }
   }
 
-  showEventBanner(text) {
+  showEventBanner(text, isBoss = false) {
     this.ui.eventBanner.textContent = text;
+    this.ui.eventBanner.classList.toggle('boss-alert', isBoss);
     this.ui.eventBanner.classList.remove('hidden');
-    this.bannerTimer = 3.5;
+    this.bannerTimer = isBoss ? 4.5 : 3.5;
+  }
+
+  triggerScreenShake(intensity = 0.45, duration = 0.35) {
+    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
+    this.shakeTimer = Math.max(this.shakeTimer, duration);
+  }
+
+  // --------------------------------------------------------------------------
+  // UNDEFEATABLE FINAL-30s BOSS MONSTER
+  // --------------------------------------------------------------------------
+  spawnBossMonster() {
+    if (this.boss?.active) return;
+    this.bossSpawned = true;
+
+    const rig = createBossMonsterMesh();
+    rig.root.position.set(0, 0, 0);
+    this.entityGroup.add(rig.root);
+
+    const tagEl = document.createElement('div');
+    tagEl.className = 'player-tag boss-tag';
+    tagEl.innerHTML = `<div class="player-tag-main">☠️ DUNGEON BEAST</div>`;
+    this.worldOverlay.appendChild(tagEl);
+
+    this.boss = {
+      active: true,
+      x: 0,
+      z: 0,
+      targetX: 0,
+      targetZ: 0,
+      aim: 0,
+      targetAim: 0,
+      vx: 0,
+      vz: 0,
+      slowTimer: 0,
+      slamAnim: 0,
+      walkPhase: 0,
+      aiPath: [],
+      repathTimer: 0,
+      patrolTarget: null,
+      chasing: false,
+      stuckTimer: 0,
+      lastCheckX: 0,
+      lastCheckZ: 0,
+      rig,
+      tagEl,
+    };
+
+    // Dramatic entrance!
+    this.spawnSparks(0, 1.0, 0, 0xff3b00, 26);
+    this.triggerScreenShake(0.6, 0.55);
+    sfx.playMonsterRoar();
+    sfx.setMusicMode('boss');
+    this.showEventBanner('☠️ FINAL 30s — UNDEFEATABLE MONSTER UNLEASHED!', true);
+
+    if (this.isOnline && this.isHost) {
+      this.broadcastVfx({ type: 'monster_spawn' });
+    }
+  }
+
+  pickRandomWalkableTile(minTileDistFrom = null) {
+    let best = { tx: 9, tz: 9 };
+    let bestDist = -1;
+    for (let tries = 0; tries < 50; tries++) {
+      const tx = 1 + Math.floor(Math.random() * (MAZE_SIZE - 2));
+      const tz = 1 + Math.floor(Math.random() * (MAZE_SIZE - 2));
+      if (this.maze.grid[tz][tx] !== 0) continue;
+      if (!minTileDistFrom) return { tx, tz };
+      const d = Math.hypot(tx - minTileDistFrom.tx, tz - minTileDistFrom.tz);
+      if (d >= 7) return { tx, tz };
+      if (d > bestDist) {
+        bestDist = d;
+        best = { tx, tz };
+      }
+    }
+    return best;
+  }
+
+  hasWideWallClearance(x1, z1, x2, z2, halfWidth = 0.42) {
+    const dx = x2 - x1;
+    const dz = z2 - z1;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.01) return true;
+    const px = (-dz / dist) * halfWidth;
+    const pz = (dx / dist) * halfWidth;
+    const steps = Math.ceil(dist / 0.35);
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const cx = lerp(x1, x2, t);
+      const cz = lerp(z1, z2, t);
+      // Check center and both side edges against solid brick walls
+      const cT = worldToTile(cx, cz);
+      const lT = worldToTile(cx + px, cz + pz);
+      const rT = worldToTile(cx - px, cz - pz);
+      if (
+        this.isSolidTile(cT.tx, cT.tz) ||
+        this.isSolidTile(lT.tx, lT.tz) ||
+        this.isSolidTile(rT.tx, rT.tz)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  handlePelletHitBoss(pellet) {
+    if (!this.boss?.active) return;
+    this.boss.slowTimer = BOSS_SLOW_DURATION;
+    this.spawnSparks(pellet.x, 0.9, pellet.z, 0x93c5fd, 6);
+    sfx.playArmorClang();
+
+    if (this.isOnline && this.isHost) {
+      this.broadcastVfx({ type: 'monster_slow', x: pellet.x, z: pellet.z });
+    }
+  }
+
+  spawnDroppedCoinArc(coinId, startX, startZ, endX, endZ) {
+    const mesh = createCoinMesh();
+    mesh.position.set(startX, 0.9, startZ);
+    this.vfxGroup.add(mesh);
+    this.droppedCoinArcs.push({
+      coinId,
+      mesh,
+      startX,
+      startZ,
+      endX,
+      endZ,
+      t: 0,
+      duration: 0.42 + Math.random() * 0.14,
+      arcHeight: 1.45 + Math.random() * 0.65,
+    });
+  }
+
+  handleBossSlamPlayer(victim) {
+    const now = performance.now() / 1000;
+    if (now < victim.bossImmunityUntil) return;
+    victim.bossImmunityUntil = now + BOSS_HIT_IMMUNITY;
+    victim.flashTimer = 0.4;
+    this.boss.slamAnim = 1.0;
+
+    // Strong knockback away from the boss
+    const dx = victim.x - this.boss.x;
+    const dz = victim.z - this.boss.z;
+    const len = Math.hypot(dx, dz) || 1;
+    victim.knockX = (dx / len) * BOSS_KNOCKBACK;
+    victim.knockZ = (dz / len) * BOSS_KNOCKBACK;
+    victim.aiRetreatTimer = 1.4;
+
+    // Drop 10% of the player's coins onto nearby walkable floor tiles!
+    const dropCount = victim.coins > 0 ? Math.max(1, Math.round(victim.coins * BOSS_COIN_DROP_RATIO)) : 0;
+    const drops = [];
+    if (dropCount > 0) {
+      victim.coins -= dropCount;
+      for (let i = 0; i < dropCount; i++) {
+        // Pick a walkable landing spot scattered around the hit player
+        let landX = victim.x;
+        let landZ = victim.z;
+        for (let attempt = 0; attempt < 16; attempt++) {
+          const ang = (i / dropCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.9;
+          const dist = 1.35 + Math.random() * 1.65;
+          const tx = victim.x + Math.cos(ang) * dist;
+          const tz = victim.z + Math.sin(ang) * dist;
+          if (!this.pointHitsObstacle(tx, tz, 0.28)) {
+            landX = tx;
+            landZ = tz;
+            break;
+          }
+        }
+        const coinId = this.nextCoinId++;
+        drops.push({ id: coinId, x: Number(landX.toFixed(2)), z: Number(landZ.toFixed(2)) });
+        this.spawnDroppedCoinArc(coinId, victim.x, victim.z, landX, landZ);
+      }
+    }
+
+    this.applyBossSlamVisuals(victim, dropCount);
+
+    // Immediately break target lock & pick a fresh distant patrol tile if no other prey nearby
+    if (this.boss) {
+      const myT = worldToTile(this.boss.x, this.boss.z);
+      this.boss.aiPath = [];
+      this.boss.patrolTarget = this.pickRandomWalkableTile(myT);
+      this.boss.repathTimer = 0;
+    }
+
+    if (this.isOnline && this.isHost) {
+      this.broadcastVfx({
+        type: 'monster_slam',
+        victimId: victim.id,
+        dropCount,
+        drops,
+      });
+    }
+  }
+
+  applyBossSlamVisuals(victim, dropCount) {
+    victim.flashTimer = 0.4;
+    if (this.boss) this.boss.slamAnim = 1.0;
+    this.spawnSparks(victim.x, 0.85, victim.z, 0xff3b00, 14);
+    sfx.playMonsterSlam();
+    if (victim.id === this.localId) {
+      this.triggerScreenShake(0.45, 0.32);
+    }
+    if (dropCount > 0) {
+      this.spawnFloatingText(victim.x, 1.75, victim.z, `-${dropCount}`, 'loss');
+    }
+  }
+
+  updateBossMonster(dt) {
+    if (!this.boss?.active) return;
+    const b = this.boss;
+    b.slowTimer = Math.max(0, b.slowTimer - dt);
+    b.slamAnim = Math.max(0, b.slamAnim - dt * 3.2);
+
+    const nowSec = performance.now() / 1000;
+
+    if (this.isHost) {
+      b.repathTimer -= dt;
+      b.stuckTimer += dt;
+
+      // Find nearest NON-IMMUNE nearby character within BOSS_DETECT_RANGE
+      // (After slamming someone, Boss immediately switches to hunt other players or roam!)
+      let targetPlayer = null;
+      let nearestDist = BOSS_DETECT_RANGE;
+      for (const p of this.players.values()) {
+        if (nowSec < p.bossImmunityUntil) continue;
+        const d = Math.hypot(p.x - b.x, p.z - b.z);
+        if (d < nearestDist) {
+          nearestDist = d;
+          targetPlayer = p;
+        }
+      }
+      b.chasing = Boolean(targetPlayer);
+
+      const myT = worldToTile(b.x, b.z);
+
+      // Stuck-detector watchdog: if Boss barely moved over 0.4s, center it cleanly & repath!
+      if (b.stuckTimer >= 0.4) {
+        const movedDist = Math.hypot(b.x - b.lastCheckX, b.z - b.lastCheckZ);
+        b.lastCheckX = b.x;
+        b.lastCheckZ = b.z;
+        b.stuckTimer = 0;
+        if (movedDist < 0.28 && b.slowTimer <= 0) {
+          const tileCenter = tileToWorld(myT.tx, myT.tz);
+          b.x = lerp(b.x, tileCenter.x, 0.55);
+          b.z = lerp(b.z, tileCenter.z, 0.55);
+          b.aiPath = [];
+          b.patrolTarget = this.pickRandomWalkableTile(myT);
+          b.repathTimer = 0;
+        }
+      }
+
+      if (b.repathTimer <= 0 || b.aiPath.length === 0) {
+        if (targetPlayer) {
+          // Actively chase nearby character with rapid repathing
+          b.repathTimer = 0.25;
+          b.patrolTarget = null;
+          const pt = worldToTile(targetPlayer.x, targetPlayer.z);
+          b.aiPath = this.bfsPath(myT.tx, myT.tz, pt.tx, pt.tz);
+        } else {
+          // No nearby character -> actively roam across distant corridors of the maze
+          b.repathTimer = 0.55;
+          if (
+            !b.patrolTarget ||
+            (myT.tx === b.patrolTarget.tx && myT.tz === b.patrolTarget.tz) ||
+            b.aiPath.length === 0
+          ) {
+            b.patrolTarget = this.pickRandomWalkableTile(myT);
+          }
+          b.aiPath = this.bfsPath(myT.tx, myT.tz, b.patrolTarget.tx, b.patrolTarget.tz);
+        }
+      }
+
+      // Advance past any already-reached BFS waypoints with zero pause
+      while (b.aiPath.length > 0) {
+        const w = tileToWorld(b.aiPath[0].tx, b.aiPath[0].tz);
+        if (Math.hypot(w.x - b.x, w.z - b.z) < 0.48) {
+          b.aiPath.shift();
+        } else {
+          break;
+        }
+      }
+
+      // Compute movement vector (only direct-beeline if full wide corridor clearance exists)
+      let mx = 0;
+      let mz = 0;
+      if (
+        targetPlayer &&
+        nearestDist < 3.6 &&
+        this.hasWideWallClearance(b.x, b.z, targetPlayer.x, targetPlayer.z, BOSS_WALL_RADIUS)
+      ) {
+        const dx = targetPlayer.x - b.x;
+        const dz = targetPlayer.z - b.z;
+        const len = Math.hypot(dx, dz) || 1;
+        mx = dx / len;
+        mz = dz / len;
+      } else if (b.aiPath.length > 0) {
+        const w = tileToWorld(b.aiPath[0].tx, b.aiPath[0].tz);
+        const dx = w.x - b.x;
+        const dz = w.z - b.z;
+        const d = Math.hypot(dx, dz) || 1;
+        mx = dx / d;
+        mz = dz / d;
+      } else if (targetPlayer) {
+        // Same tile as target player -> charge straight in!
+        const dx = targetPlayer.x - b.x;
+        const dz = targetPlayer.z - b.z;
+        const len = Math.hypot(dx, dz) || 1;
+        mx = dx / len;
+        mz = dz / len;
+      } else {
+        // Immediately pick a new patrol tile so Boss never idles
+        b.patrolTarget = this.pickRandomWalkableTile(myT);
+        b.aiPath = this.bfsPath(myT.tx, myT.tz, b.patrolTarget.tx, b.patrolTarget.tz);
+      }
+
+      const speedMult = b.slowTimer > 0 ? BOSS_SLOW_MULT : targetPlayer ? 1.0 : 0.92;
+      const moveSpd = BOSS_BASE_SPEED * speedMult;
+      const prevX = b.x;
+      const prevZ = b.z;
+      // Sleek wall radius & tramples past wooden cover crates so it NEVER wedges in hallways!
+      const moved = this.moveWithCollision(b.x, b.z, mx * moveSpd * dt, mz * moveSpd * dt, BOSS_WALL_RADIUS, true);
+      b.x = moved.x;
+      b.z = moved.z;
+      b.vx = (b.x - prevX) / Math.max(dt, 0.001);
+      b.vz = (b.z - prevZ) / Math.max(dt, 0.001);
+
+      if (Math.hypot(mx, mz) > 0.1) {
+        b.aim = lerpAngle(b.aim, Math.atan2(mx, mz), Math.min(1, dt * 12));
+      }
+
+      // Check slam contact against all players
+      for (const p of this.players.values()) {
+        if (Math.hypot(p.x - b.x, p.z - b.z) < PLAYER_RADIUS + BOSS_RADIUS) {
+          this.handleBossSlamPlayer(p);
+        }
+      }
+    } else {
+      // Client smooth interpolation of Boss Monster
+      const prevX = b.x;
+      const prevZ = b.z;
+      b.x = lerp(b.x, b.targetX, Math.min(1, dt * 12));
+      b.z = lerp(b.z, b.targetZ, Math.min(1, dt * 12));
+      b.vx = (b.x - prevX) / Math.max(dt, 0.001);
+      b.vz = (b.z - prevZ) / Math.max(dt, 0.001);
+      b.aim = lerpAngle(b.aim, b.targetAim, Math.min(1, dt * 12));
+    }
+
+    // Animate Procedural 3D Boss Monster
+    const spd = Math.hypot(b.vx, b.vz);
+    b.rig.root.position.set(b.x, 0, b.z);
+    b.rig.body.rotation.y = b.aim;
+    b.rig.body.rotation.x = lerp(b.rig.body.rotation.x, b.chasing ? 0.14 : 0.04, Math.min(1, dt * 8));
+    b.walkPhase += dt * Math.max(2.2, spd * 2.3);
+
+    const stomp = spd > 0.25 ? Math.sin(b.walkPhase) : 0;
+    b.rig.leftLeg.position.z = stomp * 0.22;
+    b.rig.rightLeg.position.z = -stomp * 0.22;
+    b.rig.body.position.y = Math.abs(stomp) * 0.11;
+
+    const slamSwing = Math.sin(b.slamAnim * Math.PI) * 1.25;
+    b.rig.leftArm.rotation.x = -stomp * 0.55 - slamSwing;
+    b.rig.rightArm.rotation.x = stomp * 0.55 - slamSwing;
+
+    // Blue-white frost/stagger flash when slowed by shotgun fire
+    const isSlowed = b.slowTimer > 0;
+    b.rig.flashMats.forEach((m) => {
+      m.emissive.setHex(isSlowed ? 0x60a5fa : 0x000000);
+      m.emissiveIntensity = isSlowed ? 0.55 : 0;
+    });
   }
 
   // --------------------------------------------------------------------------
@@ -1989,7 +3006,7 @@ class MazeCombatGame {
     return { x: px, z: pz, hit: false };
   }
 
-  moveWithCollision(px, pz, dx, dz, radius) {
+  moveWithCollision(px, pz, dx, dz, radius, ignoreCrates = false) {
     let nx = px + dx;
     let nz = pz + dz;
 
@@ -2005,12 +3022,14 @@ class MazeCombatGame {
       }
     }
 
-    // Resolve against wooden cover crates
-    for (const cr of this.maze.crates) {
-      if (Math.abs(nx - cr.x) > 1.4 || Math.abs(nz - cr.z) > 1.4) continue;
-      const res = this.resolveCircleBox(nx, nz, radius, cr.x, cr.z, cr.half, cr.half);
-      nx = res.x;
-      nz = res.z;
+    // Resolve against wooden cover crates (Boss tramples past crates so it never wedges!)
+    if (!ignoreCrates) {
+      for (const cr of this.maze.crates) {
+        if (Math.abs(nx - cr.x) > 1.4 || Math.abs(nz - cr.z) > 1.4) continue;
+        const res = this.resolveCircleBox(nx, nz, radius, cr.x, cr.z, cr.half, cr.half);
+        nx = res.x;
+        nz = res.z;
+      }
     }
 
     const limit = HALF_WORLD - TILE_SIZE - radius;
@@ -2049,9 +3068,15 @@ class MazeCombatGame {
     const aim = angleOverride !== null ? angleOverride : shooter.aim;
     const shotId = `${shooter.id}_${performance.now().toFixed(0)}_${Math.random().toString(36).slice(2, 5)}`;
 
-    // Muzzle world position slightly ahead of the right-hand shotgun barrel
-    const muzzleX = shooter.x + Math.sin(aim) * 0.72 + Math.cos(aim) * 0.18;
-    const muzzleZ = shooter.z + Math.cos(aim) * 0.72 - Math.sin(aim) * 0.18;
+    // Muzzle world position directly from the character's 3D weapon barrel (or right-hand offset)
+    let muzzleX = shooter.x + Math.sin(aim) * 0.72 - Math.cos(aim) * 0.28;
+    let muzzleZ = shooter.z + Math.cos(aim) * 0.72 + Math.sin(aim) * 0.28;
+    if (shooter.rig.weaponNode) {
+      shooter.rig.root.updateMatrixWorld(true);
+      shooter.rig.weaponNode.getWorldPosition(TMP_VEC3);
+      muzzleX = TMP_VEC3.x + Math.sin(aim) * 0.34;
+      muzzleZ = TMP_VEC3.z + Math.cos(aim) * 0.34;
+    }
 
     this.spawnShotgunVfx(muzzleX, muzzleZ, aim, shooter.id === this.localId);
 
@@ -2392,7 +3417,35 @@ class MazeCombatGame {
     let mx = 0;
     let mz = 0;
 
-    if (canSeeEnemy && bot.aiRetreatTimer > 0) {
+    // Evasive instinct when the undefeatable Boss Monster is right next to a bot
+    const bossDist = this.boss?.active ? Math.hypot(this.boss.x - bot.x, this.boss.z - bot.z) : Infinity;
+    const bossThreat = this.boss?.active && bossDist < 4.6 && this.hasLineOfSight(bot.x, bot.z, this.boss.x, this.boss.z);
+
+    if (bossThreat) {
+      // Pick the open walkable neighbor tile that moves furthest from the Boss (never pin into a corner!)
+      const myT = worldToTile(bot.x, bot.z);
+      const card = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+      let bestTile = null;
+      let bestDist = -1;
+      for (const [dx, dz] of card) {
+        const nx = myT.tx + dx;
+        const nz = myT.tz + dz;
+        if (this.isSolidTile(nx, nz)) continue;
+        const w = tileToWorld(nx, nz);
+        const d = Math.hypot(w.x - this.boss.x, w.z - this.boss.z);
+        if (d > bestDist) {
+          bestDist = d;
+          bestTile = w;
+        }
+      }
+      if (bestTile) {
+        const dx = bestTile.x - bot.x;
+        const dz = bestTile.z - bot.z;
+        const len = Math.hypot(dx, dz) || 1;
+        mx = dx / len;
+        mz = dz / len;
+      }
+    } else if (canSeeEnemy && bot.aiRetreatTimer > 0) {
       // Brief dodge back if just hit
       const dx = bot.x - nearestEnemy.x;
       const dz = bot.z - nearestEnemy.z;
@@ -2430,7 +3483,13 @@ class MazeCombatGame {
     let aim = bot.aim;
     let wantFire = false;
 
-    if (canSeeEnemy && nearestDist < PELLET_RANGE * 0.88) {
+    if (bossThreat && bossDist < PELLET_RANGE * 0.85 && bot.cooldown <= 0) {
+      // Shoot the monster to slow it down while escaping!
+      const targetAim = Math.atan2(this.boss.x - bot.x, this.boss.z - bot.z);
+      aim = lerpAngle(bot.aim, targetAim, Math.min(1, dt * 14));
+      const angleErr = Math.abs(((targetAim - aim + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+      if (angleErr < 0.35) wantFire = true;
+    } else if (canSeeEnemy && nearestDist < PELLET_RANGE * 0.88) {
       const targetAim = Math.atan2(nearestEnemy.x - bot.x, nearestEnemy.z - bot.z);
       aim = lerpAngle(bot.aim, targetAim, Math.min(1, dt * 11));
       const angleErr = Math.abs(((targetAim - aim + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
@@ -2512,6 +3571,14 @@ class MazeCombatGame {
         t: Number(this.timeLeft.toFixed(2)),
         players,
         chest: Boolean(this.bonusChest?.active),
+        boss: this.boss?.active
+          ? {
+              x: Number(this.boss.x.toFixed(2)),
+              z: Number(this.boss.z.toFixed(2)),
+              aim: Number(this.boss.aim.toFixed(2)),
+              slow: this.boss.slowTimer > 0,
+            }
+          : null,
       },
     });
   }
@@ -2524,6 +3591,14 @@ class MazeCombatGame {
     } else if (!snap.chest && this.bonusChest?.active) {
       this.entityGroup.remove(this.bonusChest.mesh);
       this.bonusChest.active = false;
+    }
+
+    if (snap.boss) {
+      if (!this.boss?.active) this.spawnBossMonster();
+      this.boss.targetX = snap.boss.x;
+      this.boss.targetZ = snap.boss.z;
+      this.boss.targetAim = snap.boss.aim;
+      this.boss.slowTimer = snap.boss.slow ? 0.25 : 0;
     }
 
     snap.players.forEach((sp) => {
@@ -2583,6 +3658,20 @@ class MazeCombatGame {
         sfx.playChest();
         this.showEventBanner(`🏆 ${p.name} CLAIMED THE BONUS CHEST (+${CHEST_BONUS_COINS})!`);
       }
+    } else if (ev.type === 'monster_spawn') {
+      this.spawnBossMonster();
+    } else if (ev.type === 'monster_slow') {
+      if (this.boss?.active) this.boss.slowTimer = BOSS_SLOW_DURATION;
+      this.spawnSparks(ev.x, 0.9, ev.z, 0x93c5fd, 6);
+      sfx.playArmorClang();
+    } else if (ev.type === 'monster_slam') {
+      const victim = this.players.get(ev.victimId);
+      if (victim) {
+        this.applyBossSlamVisuals(victim, ev.dropCount);
+        (ev.drops || []).forEach((d) => {
+          this.spawnDroppedCoinArc(d.id, victim.x, victim.z, d.x, d.z);
+        });
+      }
     }
   }
 
@@ -2605,6 +3694,10 @@ class MazeCombatGame {
     if (ceilSec <= 10 && ceilSec > 0 && ceilSec < this.lastCountdownTick) {
       this.lastCountdownTick = ceilSec;
       sfx.playTick();
+    }
+
+    if (this.isHost && !this.bossSpawned && this.timeLeft <= BOSS_SPAWN_TIME && this.timeLeft > 0) {
+      this.spawnBossMonster();
     }
 
     if (this.isHost && this.timeLeft <= 0) {
@@ -2730,24 +3823,70 @@ class MazeCombatGame {
         }
       }
 
-      // Animate 3D Character Rig
+      // Animate 3D Character Rig (Skeletal GLB or Procedural Fallback)
       const speed = Math.hypot(p.vx, p.vz);
       p.rig.root.position.set(p.x, 0, p.z);
       p.rig.body.rotation.y = p.aim;
 
-      if (speed > 0.35) {
-        p.walkPhase += dt * speed * 2.5;
-        p.rig.leftFoot.position.z = Math.sin(p.walkPhase) * 0.14;
-        p.rig.rightFoot.position.z = -Math.sin(p.walkPhase) * 0.14;
-        p.rig.body.position.y = Math.abs(Math.sin(p.walkPhase)) * 0.06;
-      } else {
-        p.rig.leftFoot.position.z = lerp(p.rig.leftFoot.position.z, 0, dt * 10);
-        p.rig.rightFoot.position.z = lerp(p.rig.rightFoot.position.z, 0, dt * 10);
-        p.rig.body.position.y = lerp(p.rig.body.position.y, 0, dt * 10);
-      }
+      if (p.rig.isGlb && p.rig.bones) {
+        const b = p.rig.bones;
+        const rq = p.rig.restQ;
+        const moving = speed > 0.35;
+        if (moving) {
+          p.walkPhase += dt * speed * 2.7;
+        } else {
+          // Smoothly relax stride phase toward neutral
+          p.walkPhase = lerp(p.walkPhase, Math.round(p.walkPhase / Math.PI) * Math.PI, Math.min(1, dt * 10));
+        }
 
-      // Shotgun kickback recoil
-      p.rig.gunPivot.position.z = 0.14 - p.recoil * 0.14;
+        const stride = moving ? Math.sin(p.walkPhase) * 0.62 : 0;
+        const bounce = moving ? Math.abs(Math.sin(p.walkPhase)) * 0.055 : Math.sin(nowSec * 3.0 + p.slot) * 0.012;
+
+        if (b.Pelvis) {
+          b.Pelvis.position.y = p.rig.pelvisBaseY + bounce;
+        }
+        if (b.Thigh_L) {
+          TMP_QUAT.setFromAxisAngle(AXIS_X, stride);
+          b.Thigh_L.quaternion.copy(TMP_QUAT).multiply(rq.Thigh_L);
+        }
+        if (b.Thigh_R) {
+          TMP_QUAT.setFromAxisAngle(AXIS_X, -stride);
+          b.Thigh_R.quaternion.copy(TMP_QUAT).multiply(rq.Thigh_R);
+        }
+        if (b.Shin_L) {
+          const kneeL = moving ? Math.max(0, -Math.sin(p.walkPhase)) * 0.55 : 0;
+          TMP_QUAT.setFromAxisAngle(AXIS_X, kneeL);
+          b.Shin_L.quaternion.copy(TMP_QUAT).multiply(rq.Shin_L);
+        }
+        if (b.Shin_R) {
+          const kneeR = moving ? Math.max(0, Math.sin(p.walkPhase)) * 0.55 : 0;
+          TMP_QUAT.setFromAxisAngle(AXIS_X, kneeR);
+          b.Shin_R.quaternion.copy(TMP_QUAT).multiply(rq.Shin_R);
+        }
+        if (b.UpperArm_L) {
+          TMP_QUAT.setFromAxisAngle(AXIS_X, -stride * 0.55);
+          b.UpperArm_L.quaternion.copy(TMP_QUAT).multiply(rq.UpperArm_L);
+        }
+        if (b.UpperArm_R) {
+          // Aim slightly steady + punchy upward kickback recoil when firing
+          const recoilPitch = -p.recoil * 0.58 + stride * 0.14;
+          TMP_QUAT.setFromAxisAngle(AXIS_X, recoilPitch);
+          b.UpperArm_R.quaternion.copy(TMP_QUAT).multiply(rq.UpperArm_R);
+        }
+      } else {
+        if (speed > 0.35) {
+          p.walkPhase += dt * speed * 2.5;
+          p.rig.leftFoot.position.z = Math.sin(p.walkPhase) * 0.14;
+          p.rig.rightFoot.position.z = -Math.sin(p.walkPhase) * 0.14;
+          p.rig.body.position.y = Math.abs(Math.sin(p.walkPhase)) * 0.06;
+        } else {
+          p.rig.leftFoot.position.z = lerp(p.rig.leftFoot.position.z, 0, dt * 10);
+          p.rig.rightFoot.position.z = lerp(p.rig.rightFoot.position.z, 0, dt * 10);
+          p.rig.body.position.y = lerp(p.rig.body.position.y, 0, dt * 10);
+        }
+        // Shotgun kickback recoil
+        p.rig.gunPivot.position.z = 0.14 - p.recoil * 0.14;
+      }
 
       // Hit-flash / 0.5s invulnerability shimmer
       const invulnShimmer = nowSec < p.invulnUntil && Math.floor(nowSec * 22) % 2 === 0;
@@ -2758,7 +3897,9 @@ class MazeCombatGame {
       });
     }
 
-    // 2. Host Coin Respawn & Bonus Chest Timer
+    // 2. Host Coin Respawn, Boss Monster & Bonus Chest Timer
+    this.updateBossMonster(dt);
+
     if (this.isHost) {
       if (this.coins.size < MIN_COINS_THRESHOLD) {
         this.coinRespawnTimer -= dt;
@@ -2800,6 +3941,18 @@ class MazeCombatGame {
       if (!remove && this.pointHitsObstacle(pel.x, pel.z, 0.08)) {
         this.spawnSparks(pel.x, 0.62, pel.z, 0xfde047, 4);
         remove = true;
+      }
+
+      // Pellet hit against Undefeatable Boss Monster -> slows monster down slightly!
+      if (!remove && this.boss?.active) {
+        if (Math.hypot(pel.x - this.boss.x, pel.z - this.boss.z) < BOSS_RADIUS + 0.18) {
+          if (this.isHost) {
+            this.handlePelletHitBoss(pel);
+          } else {
+            this.spawnSparks(pel.x, 0.9, pel.z, 0x93c5fd, 5);
+          }
+          remove = true;
+        }
       }
 
       // Hit detection (Host is authoritative; visual-only pellets on clients vanish on overlap)
@@ -2872,7 +4025,7 @@ class MazeCombatGame {
       p.rig.crown.visible = isLeader;
       if (isLeader) {
         p.rig.crown.rotation.y = nowSec * 2.2;
-        p.rig.crown.position.y = 1.62 + Math.sin(nowSec * 4.5) * 0.08;
+        p.rig.crown.position.y = (p.rig.crownBaseY || 1.62) + Math.sin(nowSec * 4.5) * 0.08;
       }
     });
 
@@ -2932,6 +4085,40 @@ class MazeCombatGame {
       fc.mesh.rotation.y += dt * 14;
     }
 
+    // Animated coins scattered onto the floor when Boss slams a player (10% coin drop)
+    for (let i = this.droppedCoinArcs.length - 1; i >= 0; i--) {
+      const dc = this.droppedCoinArcs[i];
+      dc.t += dt / dc.duration;
+      if (dc.t >= 1) {
+        this.vfxGroup.remove(dc.mesh);
+        this.addCoinEntity(dc.coinId, dc.endX, dc.endZ);
+        this.droppedCoinArcs.splice(i, 1);
+        continue;
+      }
+      const u = dc.t;
+      dc.mesh.position.set(
+        lerp(dc.startX, dc.endX, u),
+        0.5 + Math.sin(u * Math.PI) * dc.arcHeight,
+        lerp(dc.startZ, dc.endZ, u)
+      );
+      dc.mesh.rotation.y += dt * 16;
+    }
+
+    // Boss Monster danger aura pulse & floating label
+    if (this.boss?.active) {
+      const s = 1 + Math.sin(nowSec * 7) * 0.14;
+      this.boss.rig.aura.scale.set(s, s, 1);
+      this.boss.rig.bossLight.intensity = 3.2 + Math.sin(nowSec * 9) * 0.6;
+      const bProj = this.projectToScreen(this.boss.x, 2.75, this.boss.z);
+      if (bProj.visible) {
+        this.boss.tagEl.style.left = `${bProj.x}px`;
+        this.boss.tagEl.style.top = `${bProj.y}px`;
+        this.boss.tagEl.style.opacity = '1';
+      } else {
+        this.boss.tagEl.style.opacity = '0';
+      }
+    }
+
     // Floating -X / +X popups
     for (let i = this.floatPopups.length - 1; i >= 0; i--) {
       const fp = this.floatPopups[i];
@@ -2951,7 +4138,7 @@ class MazeCombatGame {
     // Update projected player name & coin tags
     this.players.forEach((p) => {
       p.coinNumEl.textContent = String(p.coins);
-      const labelY = p.rig.crown.visible ? 1.98 : 1.56;
+      const labelY = p.rig.crown.visible ? (p.rig.labelCrownY || 1.98) : (p.rig.labelBaseY || 1.56);
       const proj = this.projectToScreen(p.x, labelY, p.z);
       if (proj.visible) {
         p.tagEl.style.left = `${proj.x}px`;
@@ -2999,8 +4186,17 @@ class MazeCombatGame {
     this.camTarget.x = lerp(this.camTarget.x, desiredX, smooth);
     this.camTarget.z = lerp(this.camTarget.z, desiredZ, smooth);
 
-    this.camera.position.set(this.camTarget.x, camHeight, this.camTarget.z + zTilt);
-    this.camera.lookAt(this.camTarget.x, 0, this.camTarget.z);
+    let sx = 0;
+    let sz = 0;
+    if (this.shakeTimer > 0) {
+      this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+      sx = (Math.random() - 0.5) * this.shakeIntensity;
+      sz = (Math.random() - 0.5) * this.shakeIntensity;
+      if (this.shakeTimer <= 0) this.shakeIntensity = 0;
+    }
+
+    this.camera.position.set(this.camTarget.x + sx, camHeight, this.camTarget.z + zTilt + sz);
+    this.camera.lookAt(this.camTarget.x + sx * 0.5, 0, this.camTarget.z + sz * 0.5);
   }
 
   positionSpectatorCamera(instant = false) {
@@ -3155,6 +4351,31 @@ class MazeCombatGame {
         this.drawMiniCrown(ctx, mx, mz - 10);
       }
     }
+
+    // Pulsing Red Boss Monster Icon on Minimap
+    if (this.boss?.active) {
+      const bx = ((this.boss.x + HALF_WORLD) / (MAZE_SIZE * TILE_SIZE)) * w;
+      const bz = ((this.boss.z + HALF_WORLD) / (MAZE_SIZE * TILE_SIZE)) * h;
+      const pulse = 5.5 + Math.sin(performance.now() * 0.012) * 1.8;
+
+      ctx.beginPath();
+      ctx.arc(bx, bz, pulse + 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.35)';
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(bx, bz, 5.4, 0, Math.PI * 2);
+      ctx.fillStyle = '#ef4444';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#fef08a';
+      ctx.stroke();
+
+      // Tiny horns on minimap boss marker
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(bx - 3, bz - 2, 2, 2);
+      ctx.fillRect(bx + 1, bz - 2, 2, 2);
+    }
   }
 
   drawMiniCrown(ctx, x, y) {
@@ -3182,6 +4403,7 @@ class MazeCombatGame {
   // --------------------------------------------------------------------------
   finishMatch(standings) {
     this.mode = 'results';
+    sfx.stopMusic();
     this.fireHeld = false;
     this.keys.clear();
     this.ui.hud.classList.add('hidden');
@@ -3201,6 +4423,7 @@ class MazeCombatGame {
       div.className = `podium-slot rank-${i + 1}`;
       div.innerHTML = `
         <div class="podium-rank">${medals[i]}</div>
+        <img class="podium-avatar" src="${col.portrait}" alt="${this.escapeHtml(col.name)}" />
         <div class="podium-name" style="color:${col.hex}">${this.escapeHtml(p.name)}</div>
         <div class="podium-coins">${p.coins} 🪙</div>
       `;
