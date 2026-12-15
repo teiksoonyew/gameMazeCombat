@@ -25,6 +25,8 @@
     <canvas id="game-canvas"></canvas>
     <!-- Projected Floating World Labels (Player names, coin counts, <YOU>, -X/+X combat popups) -->
     <div id="world-overlay"></div>
+    <!-- Brief translucent screen flash for explosions, lightning & teleportation -->
+    <div id="screen-flash"></div>
   </div>
 
   <!-- ==================== IN-GAME HUD ==================== -->
@@ -69,6 +71,7 @@
       </div>
       <div id="hud-room-sub" class="room-sub">ROOM: SOLO (4/8)</div>
       <div id="hud-event-banner" class="event-banner hidden">BONUS CHEST SPAWNED IN CENTER!</div>
+      <div id="weapon-toast" class="weapon-toast hidden"></div>
     </div>
 
     <!-- Top-Right: Compact Live Leaderboard + Utility Buttons -->
@@ -77,6 +80,7 @@
         <div id="leaderboard-list"></div>
       </div>
       <div class="hud-utility-row">
+        <button id="btn-autoaim" class="icon-btn active-toggle" title="Auto-Aim: ON (Click to toggle)" aria-label="Toggle Auto-Aim">🎯</button>
         <button id="btn-music" class="icon-btn" title="Toggle Music" aria-label="Toggle Music">🎵</button>
         <button id="btn-mute" class="icon-btn" title="Toggle Sound Effects" aria-label="Toggle Sound Effects">🔊</button>
         <button id="btn-leave-match" class="icon-btn" title="Leave to Menu" aria-label="Leave to Menu">✕</button>
@@ -94,30 +98,47 @@
       </div>
     </div>
 
-    <!-- Bottom-Right: Large FIRE Button with Reload Cooldown Ring (Player Mode) -->
+    <!-- Bottom-Right: Special Weapon Slot + Quick-Tap Targets + Large FIRE Button -->
     <div id="fire-zone" class="control-zone">
-      <button id="btn-fire" type="button" aria-label="Fire Shotgun">
-        <svg class="reload-ring" viewBox="0 0 120 120">
-          <circle class="reload-track" cx="60" cy="60" r="54"></circle>
-          <circle id="reload-progress" class="reload-progress" cx="60" cy="60" r="54"></circle>
-        </svg>
-        <div class="fire-inner">
-          <!-- Shotgun Shell Icon -->
-          <svg class="shell-icon" viewBox="0 0 64 64" width="44" height="44">
-            <g transform="rotate(-42 32 32)">
-              <rect x="22" y="8" width="20" height="32" rx="3" fill="#dc2626" stroke="#1e1b18" stroke-width="3"/>
-              <rect x="25" y="11" width="5" height="26" rx="1.5" fill="#f87171" opacity="0.65"/>
-              <rect x="22" y="38" width="20" height="14" rx="1.5" fill="#eab308" stroke="#1e1b18" stroke-width="3"/>
-              <rect x="20" y="49" width="24" height="5" rx="2" fill="#facc15" stroke="#1e1b18" stroke-width="3"/>
-            </g>
+      <!-- Quick-tap opponent target buttons (shown when holding Homing Missile or Position Swap) -->
+      <div id="target-picker" class="target-picker hidden"></div>
+
+      <div class="action-buttons-row">
+        <button id="btn-special" class="special-btn empty" type="button" aria-label="Use Special Weapon">
+          <span class="special-rarity-tag" id="special-rarity">SLOT</span>
+          <span class="special-icon" id="special-icon">🎁</span>
+          <span class="special-name" id="special-name">EMPTY</span>
+          <span class="special-key">E / RMB</span>
+        </button>
+
+        <button id="btn-fire" type="button" aria-label="Fire Shotgun">
+          <svg class="reload-ring" viewBox="0 0 120 120">
+            <circle class="reload-track" cx="60" cy="60" r="54"></circle>
+            <circle id="reload-progress" class="reload-progress" cx="60" cy="60" r="54"></circle>
           </svg>
-          <span class="fire-text">FIRE</span>
-        </div>
-      </button>
+          <div class="fire-inner">
+            <!-- Shotgun Shell Icon -->
+            <svg class="shell-icon" viewBox="0 0 64 64" width="44" height="44">
+              <g transform="rotate(-42 32 32)">
+                <rect x="22" y="8" width="20" height="32" rx="3" fill="#dc2626" stroke="#1e1b18" stroke-width="3"/>
+                <rect x="25" y="11" width="5" height="26" rx="1.5" fill="#f87171" opacity="0.65"/>
+                <rect x="22" y="38" width="20" height="14" rx="1.5" fill="#eab308" stroke="#1e1b18" stroke-width="3"/>
+                <rect x="20" y="49" width="24" height="5" rx="2" fill="#facc15" stroke="#1e1b18" stroke-width="3"/>
+              </g>
+            </svg>
+            <span class="fire-text">FIRE</span>
+          </div>
+        </button>
+      </div>
     </div>
 
     <!-- Desktop Controls Hint (auto-fades or sits subtly at bottom center on desktop) -->
-    <div id="desktop-hint">WASD / Arrows: Move &nbsp;•&nbsp; Mouse: Aim &nbsp;•&nbsp; Click / Space: Shotgun</div>
+    <div id="desktop-hint">WASD / Arrows: Move &nbsp;•&nbsp; Mouse: Aim &nbsp;•&nbsp; LMB / Space: Shotgun &nbsp;•&nbsp; E / RMB: Special</div>
+
+    <!-- 3-2-1-GO Match Start Countdown Overlay -->
+    <div id="start-countdown" class="start-countdown hidden">
+      <div id="start-countdown-text" class="start-countdown-text">3</div>
+    </div>
   </div>
 
   <!-- ==================== START MENU OVERLAY ==================== -->
@@ -145,6 +166,10 @@
           <label>CHOOSE YOUR CHARACTER <span id="selected-char-label" class="selected-char-pill">P1 • TOMMY</span></label>
           <div id="color-picker" class="character-grid"></div>
         </div>
+        <label class="autoaim-menu-toggle">
+          <input type="checkbox" id="chk-autoaim" checked />
+          <span>🎯 Auto-Aim Assist <small>(locks onto nearest visible target in range)</small></span>
+        </label>
       </div>
 
       <!-- TAB 1: SINGLE PLAYER VS CPU -->
@@ -227,13 +252,13 @@
           </label>
         </div>
         <div class="host-bots-inline">
-          <label for="lobby-bot-select">Fill CPU Bots:</label>
+          <label for="lobby-bot-select">Extra CPU Bots:</label>
           <select id="lobby-bot-select">
-            <option value="0" selected>0 Bots</option>
-            <option value="1">1 Bot</option>
-            <option value="2">2 Bots</option>
-            <option value="3">3 Bots</option>
-            <option value="4">4 Bots</option>
+            <option value="0" selected>Auto (Min 4 Total)</option>
+            <option value="1">+1 Extra Bot</option>
+            <option value="2">+2 Extra Bots</option>
+            <option value="3">+3 Extra Bots</option>
+            <option value="4">+4 Extra Bots</option>
           </select>
         </div>
       </div>

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { WeaponSystem } from './weapons.js';
 
 // ============================================================================
 // SUPABASE REALTIME CONFIGURATION (Online Multiplayer)
@@ -27,7 +28,7 @@ const MATCH_DURATION = 120;         // 2 minutes (02:00)
 
 const PLAYER_RADIUS = 0.44;
 const PLAYER_SPEED = 5.4;           // World units / sec
-const SHOTGUN_COOLDOWN = 0.8;       // Seconds between shots
+const SHOTGUN_COOLDOWN = 0.45;      // High-frequency snappy shotgun fire (~2.2 shots/sec)
 const SHOTGUN_PELLETS = 4;          // 4-pellet spread
 const SHOTGUN_SPREAD = 0.42;        // ~24 degrees total cone (radians)
 const PELLET_SPEED = 19.5;          // World units / sec
@@ -168,6 +169,11 @@ const BOT_NAMES = PLAYER_COLORS.map((c) => c.id);
 const AXIS_X = new THREE.Vector3(1, 0, 0);
 const TMP_QUAT = new THREE.Quaternion();
 const TMP_VEC3 = new THREE.Vector3();
+const TMP_PROJ_VEC = new THREE.Vector3();
+const TMP_SPEC_VEC = new THREE.Vector3();
+const BFS_VISITED = new Uint8Array(MAZE_SIZE * MAZE_SIZE);
+const BFS_PARENT = new Int16Array(MAZE_SIZE * MAZE_SIZE);
+const BFS_QUEUE = new Int16Array(MAZE_SIZE * MAZE_SIZE);
 
 // ============================================================================
 // UTILITY FUNCTIONS & DETERMINISTIC RNG
@@ -260,6 +266,12 @@ class SoundFX {
         this.musicGain = this.ctx.createGain();
         this.musicGain.gain.value = this.musicMuted ? 0 : 0.52;
         this.musicGain.connect(this.masterOut);
+
+        // Pre-allocate reusable noise buffer once (zero GC churn on drums & shotgun!)
+        const nLen = Math.floor(this.ctx.sampleRate * 0.25);
+        this.noiseBuf = this.ctx.createBuffer(1, nLen, this.ctx.sampleRate);
+        const nd = this.noiseBuf.getChannelData(0);
+        for (let i = 0; i < nLen; i++) nd[i] = Math.random() * 2 - 1;
       }
     }
     if (this.ctx) {
@@ -358,16 +370,11 @@ class SoundFX {
       osc.start(startTime);
       osc.stop(startTime + 0.12);
     } else {
-      // Crisp hi-hat / snare tick
+      // Crisp hi-hat / snare tick reusing pre-allocated noise buffer
+      if (!this.noiseBuf) return;
       const dur = kind === 'snare' ? 0.08 : 0.032;
-      const len = Math.floor(this.ctx.sampleRate * dur);
-      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-      const d = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) {
-        d[i] = (Math.random() * 2 - 1) * (1 - i / len);
-      }
       const src = this.ctx.createBufferSource();
-      src.buffer = buf;
+      src.buffer = this.noiseBuf;
       const hp = this.ctx.createBiquadFilter();
       hp.type = 'highpass';
       hp.frequency.setValueAtTime(kind === 'snare' ? 1400 : 5200, startTime);
@@ -375,7 +382,7 @@ class SoundFX {
       g.gain.setValueAtTime(vol, startTime);
       g.gain.exponentialRampToValueAtTime(0.001, startTime + dur);
       src.connect(hp).connect(g).connect(this.musicGain);
-      src.start(startTime);
+      src.start(startTime, 0, dur);
     }
   }
 
@@ -439,27 +446,23 @@ class SoundFX {
     if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
     const now = this.ctx.currentTime;
 
-    // Punchy noise burst
-    const bufSize = Math.floor(this.ctx.sampleRate * 0.22);
-    const buffer = this.ctx.createBuffer(1, bufSize, this.ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufSize, 1.8);
+    // Punchy noise burst reusing pre-allocated buffer
+    if (this.noiseBuf) {
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = this.noiseBuf;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1800, now);
+      filter.frequency.exponentialRampToValueAtTime(240, now + 0.2);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(volume, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+      noise.connect(filter).connect(gain).connect(this.out);
+      noise.start(now, 0, 0.22);
     }
-    const noise = this.ctx.createBufferSource();
-    noise.buffer = buffer;
-
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1800, now);
-    filter.frequency.exponentialRampToValueAtTime(240, now + 0.2);
-
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(volume, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-
-    noise.connect(filter).connect(gain).connect(this.out);
-    noise.start(now);
 
     // Low boom thump
     const osc = this.ctx.createOscillator();
@@ -540,6 +543,23 @@ class SoundFX {
     osc.connect(gain).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.06);
+  }
+
+  playCountdownBeep(isGo = false) {
+    if (this.muted || !this.ctx || !this.out) return;
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = isGo ? 'triangle' : 'square';
+    osc.frequency.setValueAtTime(isGo ? 880 : 440, now);
+    if (isGo) osc.frequency.setValueAtTime(1174.66, now + 0.09);
+    const dur = isGo ? 0.34 : 0.16;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(isGo ? 0.34 : 0.20, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(g).connect(this.out);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
   }
 
   playMonsterRoar() {
@@ -1257,7 +1277,6 @@ const SHARED_SPARK_GEO = new THREE.BoxGeometry(0.11, 0.11, 0.11);
 function createCoinMesh() {
   const m = new THREE.Mesh(SHARED_COIN_GEO, SHARED_COIN_MAT);
   m.rotation.z = Math.PI / 2;
-  m.castShadow = true;
   return m;
 }
 
@@ -1297,10 +1316,8 @@ function createTreasureChestMesh() {
   aura.rotation.x = -Math.PI / 2;
   aura.position.y = 0.05;
 
-  const light = new THREE.PointLight(0xfacc15, 2.4, 7.5);
-  light.position.y = 1.1;
-
-  g.add(base, lid, lock, aura, light);
+  // No dynamic PointLight here (avoids WebGL shader recompile stutter on chest spawn/pickup!)
+  g.add(base, lid, lock, aura);
   g.userData.aura = aura;
   return g;
 }
@@ -1309,26 +1326,39 @@ function createBossMonsterMesh(withLight = true) {
   const root = new THREE.Group();
 
   const bodyMat = new THREE.MeshStandardMaterial({
-    color: 0x3b1219,
-    roughness: 0.62,
-    metalness: 0.25,
-  });
-  const armorMat = new THREE.MeshStandardMaterial({
-    color: 0x1e1b24,
-    roughness: 0.45,
+    color: 0xe11d48,
+    emissive: 0x9f1239,
+    emissiveIntensity: 0.58,
+    roughness: 0.22,
     metalness: 0.55,
   });
+  bodyMat.userData.baseEmissive = 0x9f1239;
+  bodyMat.userData.baseEmissiveIntensity = 0.58;
+
+  const armorMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: 0xb45309,
+    emissiveIntensity: 0.42,
+    roughness: 0.18,
+    metalness: 0.78,
+  });
+  armorMat.userData.baseEmissive = 0xb45309;
+  armorMat.userData.baseEmissiveIntensity = 0.42;
+
   const lavaMat = new THREE.MeshStandardMaterial({
-    color: 0xff4500,
-    emissive: 0xff3b00,
-    emissiveIntensity: 0.95,
-    roughness: 0.3,
+    color: 0xfde047,
+    emissive: 0xff6b00,
+    emissiveIntensity: 1.35,
+    roughness: 0.18,
   });
   const hornMat = new THREE.MeshStandardMaterial({
-    color: 0xe7d9b9,
-    roughness: 0.5,
+    color: 0xfef3c7,
+    emissive: 0xd97706,
+    emissiveIntensity: 0.34,
+    roughness: 0.22,
+    metalness: 0.35,
   });
-  const eyeMat = new THREE.MeshBasicMaterial({ color: 0xfff04d });
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffff99 });
 
   // Ground shadow & pulsing red danger aura ring (scaled for 2x giant boss)
   const shadow = new THREE.Mesh(
@@ -1340,11 +1370,11 @@ function createBossMonsterMesh(withLight = true) {
   root.add(shadow);
 
   const aura = new THREE.Mesh(
-    new THREE.RingGeometry(1.02, 1.38, 28),
+    new THREE.RingGeometry(1.02, 1.42, 28),
     new THREE.MeshBasicMaterial({
-      color: 0xef4444,
+      color: 0xff6b00,
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.82,
       side: THREE.DoubleSide,
       depthWrite: false,
     })
@@ -1352,6 +1382,21 @@ function createBossMonsterMesh(withLight = true) {
   aura.rotation.x = -Math.PI / 2;
   aura.position.y = 0.04;
   root.add(aura);
+
+  // Shining golden-crimson crown halo ring on top of head so Boss shines brilliantly from overhead!
+  const crownGlow = new THREE.Mesh(
+    new THREE.RingGeometry(0.45, 0.68, 20),
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  crownGlow.rotation.x = -Math.PI / 2;
+  crownGlow.position.y = 4.25;
+  root.add(crownGlow);
 
   const body = new THREE.Group();
   // +100% Giant Boss scale (2x towering height, chunky massive build)
@@ -1445,14 +1490,7 @@ function createBossMonsterMesh(withLight = true) {
     body.add(hornBase, hornTip);
   });
 
-  // Ominous red-orange boss glow light (capped per match to stay WebGL-friendly with up to 7 bosses)
-  let bossLight = null;
-  if (withLight) {
-    bossLight = new THREE.PointLight(0xff3b00, 3.6, 12.5, 1.4);
-    bossLight.position.set(0, 2.8, 0.4);
-    root.add(bossLight);
-  }
-
+  // No dynamic PointLight added at runtime (avoids WebGL shader recompile freeze when Bosses spawn!)
   return {
     root,
     body,
@@ -1461,7 +1499,7 @@ function createBossMonsterMesh(withLight = true) {
     leftArm,
     rightArm,
     aura,
-    bossLight,
+    bossLight: null,
     flashMats: [bodyMat, armorMat],
   };
 }
@@ -1530,7 +1568,6 @@ function createMinionMesh() {
 
   const torso = new THREE.Mesh(MINION_TORSO_GEO, tunicMat);
   torso.position.y = 0.48;
-  torso.castShadow = true;
   body.add(torso);
 
   const leftArm = new THREE.Mesh(MINION_ARM_GEO, skinMat);
@@ -1543,7 +1580,6 @@ function createMinionMesh() {
 
   const head = new THREE.Mesh(MINION_HEAD_GEO, skinMat);
   head.position.y = 0.96;
-  head.castShadow = true;
   body.add(head);
 
   // Pointy goblin ears & mini horns
@@ -1590,12 +1626,16 @@ class MazeCombatGame {
       timerBox: document.getElementById('timer-box'),
       roomSub: document.getElementById('hud-room-sub'),
       eventBanner: document.getElementById('hud-event-banner'),
+      startCountdown: document.getElementById('start-countdown'),
+      startCountdownText: document.getElementById('start-countdown-text'),
       leaderboard: document.getElementById('leaderboard-list'),
       specBadge: document.getElementById('spectator-room-badge'),
       specRoomCode: document.getElementById('spec-room-code'),
       specPlayerCount: document.getElementById('spec-player-count'),
       reloadProgress: document.getElementById('reload-progress'),
       btnFire: document.getElementById('btn-fire'),
+      btnAutoAim: document.getElementById('btn-autoaim'),
+      chkAutoAim: document.getElementById('chk-autoaim'),
       joyZone: document.getElementById('joystick-zone'),
       joyBase: document.getElementById('joystick-base'),
       joyKnob: document.getElementById('joystick-knob'),
@@ -1664,9 +1704,17 @@ class MazeCombatGame {
     this.chestTimer = CHEST_FIRST_SPAWN;
     this.coinRespawnTimer = 2.2;
     this.timeLeft = MATCH_DURATION;
+    this.startCountdown = 0;
+    this.lastStartCountStep = 0;
+    this.goBannerTimer = 0;
     this.lastCountdownTick = 11;
     this.bannerTimer = 0;
     this.lastLeaderboardHash = '';
+    this.minimapTimer = 0;
+    this.muzzleLightTimer = 0;
+    this.minimapWallCache = document.createElement('canvas');
+    this.minimapWallCache.width = this.minimapCanvas.width;
+    this.minimapWallCache.height = this.minimapCanvas.height;
 
     // Input State
     this.keys = new Set();
@@ -1678,6 +1726,7 @@ class MazeCombatGame {
     this.joyInput = { active: false, pointerId: null, x: 0, z: 0 };
     this.fireHeld = false;
     this.wantFireOnce = false;
+    this.autoAimEnabled = true;
 
     // Three.js Setup & Preload 8 Rigged Roster GLBs (with Draco decompression)
     this.gltfLoader = new GLTFLoader();
@@ -1687,7 +1736,12 @@ class MazeCombatGame {
     this.charTemplates = new Array(PLAYER_COLORS.length).fill(null);
     this.rosterReadyPromise = this.preloadCharacterRoster();
 
+    this.sfx = sfx;
+    this.tileToWorldFn = tileToWorld;
+    this.worldToTileFn = worldToTile;
+
     this.initThree();
+    this.weaponSys = new WeaponSystem(this);
     this.initUI();
     this.initControls();
 
@@ -1709,12 +1763,13 @@ class MazeCombatGame {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // Cap DPR at 1.5 so 4K/Retina PC monitors stay locked at 60 FPS in Chrome & Firefox
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.16;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x161922);
@@ -1722,11 +1777,11 @@ class MazeCombatGame {
     this.camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.5, 160);
     this.camTarget = new THREE.Vector3(0, 0, 0);
 
-    // Ambient & Top-Down Directional Light
-    const hemi = new THREE.HemisphereLight(0xb5c6e0, 0x3b2c22, 0.95);
+    // Fixed Permanent Lights (light count NEVER changes -> ZERO WebGL shader recompiles!)
+    const hemi = new THREE.HemisphereLight(0xc2d0e6, 0x4a3628, 1.05);
     this.scene.add(hemi);
 
-    const dirLight = new THREE.DirectionalLight(0xfff1dc, 0.85);
+    const dirLight = new THREE.DirectionalLight(0xfff1dc, 0.92);
     dirLight.position.set(12, 34, 16);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.set(1024, 1024);
@@ -1739,6 +1794,22 @@ class MazeCombatGame {
     dirLight.shadow.camera.bottom = -d;
     dirLight.shadow.bias = -0.0008;
     this.scene.add(dirLight);
+
+    // 3 permanent warm dungeon ambient torches + 1 permanent pooled muzzle-flash light
+    this.fixedTorchLights = [
+      { pos: [0, 3.2, 0], base: 3.4, dist: 20, phase: 0.5 },
+      { pos: [-10, 2.6, -10], base: 2.8, dist: 20, phase: 1.7 },
+      { pos: [10, 2.6, 10], base: 2.8, dist: 20, phase: 3.1 },
+    ].map((cfg) => {
+      const pt = new THREE.PointLight(0xff9f43, cfg.base, cfg.dist, 1.4);
+      pt.position.set(...cfg.pos);
+      this.scene.add(pt);
+      return { light: pt, base: cfg.base, phase: cfg.phase };
+    });
+
+    this.muzzleFlashLight = new THREE.PointLight(0xff8c00, 0, 7.5);
+    this.muzzleFlashLight.position.set(0, -10, 0);
+    this.scene.add(this.muzzleFlashLight);
 
     // Procedural Textures
     this.tex = {
@@ -1892,15 +1963,13 @@ class MazeCombatGame {
       this.arenaGroup.add(m);
     }
 
-    // 5. Flickering Wall Torches & Central Braziers
+    // 5. Flickering Wall Torches & Central Braziers (shared geometries, zero runtime PointLight churn!)
     const stickGeo = new THREE.CylinderGeometry(0.05, 0.04, 0.36, 6);
     const stickMat = new THREE.MeshStandardMaterial({ color: 0x4b2e19, roughness: 0.9 });
     const flameGeo = new THREE.ConeGeometry(0.13, 0.32, 6);
+    const outerGlowGeo = new THREE.SphereGeometry(0.17, 6, 6);
     const flameMat = new THREE.MeshBasicMaterial({ color: 0xffb703 });
-    const glowMat = new THREE.MeshBasicMaterial({ color: 0xff6b00, transparent: true, opacity: 0.5 });
-
-    // Select up to 10 torches distributed across the arena to get real PointLights (mobile GPU friendly)
-    const lightStep = Math.max(1, Math.floor(this.maze.torches.length / 8));
+    const glowMat = new THREE.MeshBasicMaterial({ color: 0xff6b00, transparent: true, opacity: 0.55 });
 
     this.maze.torches.forEach((t, i) => {
       const g = new THREE.Group();
@@ -1912,45 +1981,52 @@ class MazeCombatGame {
 
       const flame = new THREE.Mesh(flameGeo, flameMat);
       flame.position.set(0, 0.24, 0.06);
-      const outer = new THREE.Mesh(new THREE.SphereGeometry(0.16, 6, 6), glowMat);
+      const outer = new THREE.Mesh(outerGlowGeo, glowMat);
       outer.position.set(0, 0.2, 0.06);
       g.add(flame, outer);
       this.torchFlames.push({ mesh: flame, outer, phase: i * 1.7 });
-
-      if (i % lightStep === 0 && this.torchLights.length < 8) {
-        const pt = new THREE.PointLight(0xff922b, 2.2, 9.5, 1.6);
-        pt.position.set(0, 0.35, 0.35);
-        g.add(pt);
-        this.torchLights.push({ light: pt, base: 2.2, phase: i * 2.1 });
-      }
       this.arenaGroup.add(g);
     });
 
-    // 4 Central Plaza Braziers (2 shared central warm lights)
+    // 4 Central Plaza Braziers
     const brazierGeo = new THREE.CylinderGeometry(0.22, 0.16, 0.42, 6);
     const brazierMat = new THREE.MeshStandardMaterial({ color: 0x374151, roughness: 0.6, metalness: 0.5 });
+    const brazierFlameGeo = new THREE.ConeGeometry(0.16, 0.38, 6);
+    const brazierOuterGeo = new THREE.SphereGeometry(0.2, 6, 6);
     this.maze.brazierTiles.forEach(([bx, bz], i) => {
       const pos = tileToWorld(bx, bz);
-      // Tuck toward courtyard corners
       const ox = bx === 8 ? -0.58 : 0.58;
       const oz = bz === 8 ? -0.58 : 0.58;
       const g = new THREE.Group();
       g.position.set(pos.x + ox, 0.21, pos.z + oz);
       g.add(new THREE.Mesh(brazierGeo, brazierMat));
 
-      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.38, 6), flameMat);
+      const flame = new THREE.Mesh(brazierFlameGeo, flameMat);
       flame.position.y = 0.34;
-      const outer = new THREE.Mesh(new THREE.SphereGeometry(0.2, 6, 6), glowMat);
+      const outer = new THREE.Mesh(brazierOuterGeo, glowMat);
       outer.position.y = 0.3;
       g.add(flame, outer);
       this.torchFlames.push({ mesh: flame, outer, phase: i * 1.3 + 4 });
       this.arenaGroup.add(g);
     });
 
-    const centerGlow = new THREE.PointLight(0xffa94d, 3.0, 12, 1.5);
-    centerGlow.position.set(0, 1.8, 0);
-    this.arenaGroup.add(centerGlow);
-    this.torchLights.push({ light: centerGlow, base: 3.0, phase: 0.5 });
+    // Pre-render static 19x19 Minimap maze walls ONCE per match (eliminates 361 fillRects/frame!)
+    this.cacheMinimapWalls();
+  }
+
+  cacheMinimapWalls() {
+    if (!this.maze) return;
+    const ctx = this.minimapWallCache.getContext('2d');
+    const w = this.minimapWallCache.width;
+    const h = this.minimapWallCache.height;
+    const cell = w / MAZE_SIZE;
+    ctx.clearRect(0, 0, w, h);
+    for (let z = 0; z < MAZE_SIZE; z++) {
+      for (let x = 0; x < MAZE_SIZE; x++) {
+        ctx.fillStyle = this.maze.grid[z][x] === 1 ? '#64748b' : '#1e293b';
+        ctx.fillRect(x * cell, z * cell, cell + 0.4, cell + 0.4);
+      }
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -2079,6 +2155,32 @@ class MazeCombatGame {
     this.ui.btnHostStart.addEventListener('click', () => {
       sfx.unlock();
       this.hostStartOnlineMatch();
+    });
+
+    // Sync Auto-Aim option between Start Menu checkbox & In-Game HUD button
+    const syncAutoAimUI = () => {
+      if (this.ui.chkAutoAim) this.ui.chkAutoAim.checked = this.autoAimEnabled;
+      if (this.ui.btnAutoAim) {
+        this.ui.btnAutoAim.classList.toggle('active-toggle', this.autoAimEnabled);
+        this.ui.btnAutoAim.classList.toggle('muted', !this.autoAimEnabled);
+        this.ui.btnAutoAim.title = this.autoAimEnabled ? 'Auto-Aim: ON (Click to disable)' : 'Auto-Aim: OFF (Click to enable)';
+      }
+    };
+    syncAutoAimUI();
+
+    this.ui.chkAutoAim?.addEventListener('change', () => {
+      this.autoAimEnabled = Boolean(this.ui.chkAutoAim.checked);
+      syncAutoAimUI();
+    });
+
+    this.ui.btnAutoAim?.addEventListener('click', () => {
+      sfx.unlock();
+      this.autoAimEnabled = !this.autoAimEnabled;
+      syncAutoAimUI();
+      this.weaponSys?.showWeaponToast(
+        this.autoAimEnabled ? '🎯 AUTO-AIM ENABLED' : '🎯 AUTO-AIM DISABLED (MANUAL)',
+        this.autoAimEnabled ? 'rarity-common' : ''
+      );
     });
 
     // In-game utility buttons
@@ -2403,6 +2505,20 @@ class MazeCombatGame {
       this.finishMatch(payload.standings);
     });
 
+    // Broadcast: Mystery Chest & 12 Special Weapons Realtime sync
+    this.channel.on('broadcast', { event: 'CHEST_SPAWN' }, ({ payload }) => {
+      this.weaponSys.handleChestSpawnEvent(payload);
+    });
+    this.channel.on('broadcast', { event: 'CHEST_PICKUP' }, ({ payload }) => {
+      this.weaponSys.handleChestPickupEvent(payload);
+    });
+    this.channel.on('broadcast', { event: 'WEAPON_TRIGGER' }, ({ payload }) => {
+      this.weaponSys.handleWeaponTriggerEvent(payload);
+    });
+    this.channel.on('broadcast', { event: 'weapon_use' }, ({ payload }) => {
+      this.weaponSys.handleClientWeaponUse(payload);
+    });
+
     this.channel.subscribe(async (status) => {
       if (status === 'SUBSCRIBED') {
         await this.updatePresenceState();
@@ -2448,9 +2564,21 @@ class MazeCombatGame {
     });
 
     if (this.isHost) {
+      const realCount = activeFighters.length;
+      const autoFillBots = realCount >= 2 ? Math.max(0, 4 - realCount) : 0;
       const extraBots = Number(this.ui.lobbyBotSelect.value) || 0;
-      const totalFighters = activeFighters.length + extraBots;
-      this.ui.btnHostStart.disabled = totalFighters < 1;
+      const totalBots = Math.min(Math.max(0, 8 - realCount), autoFillBots + extraBots);
+      const totalFighters = realCount + totalBots;
+
+      // Multiplayer requires at least 2 real players!
+      this.ui.btnHostStart.disabled = realCount < 2;
+      if (realCount < 2) {
+        this.ui.lobbyStatus.textContent = `Need at least 2 real players to start (${realCount}/2 joined). Share code ${this.roomCode}!`;
+      } else if (totalBots > 0) {
+        this.ui.lobbyStatus.textContent = `Ready! ${realCount} real players + ${totalBots} CPU bot${totalBots > 1 ? 's' : ''} = ${totalFighters} total fighters.`;
+      } else {
+        this.ui.lobbyStatus.textContent = `Ready! ${realCount} real players connected — press START MATCH!`;
+      }
     }
   }
 
@@ -2459,6 +2587,12 @@ class MazeCombatGame {
     await this.rosterReadyPromise;
 
     const peers = Array.from(this.lobbyPeers.values()).filter((p) => !p.isSpectator).slice(0, 8);
+    // Enforce minimum 2 real players in Online Multiplayer
+    if (peers.length < 2) {
+      this.ui.lobbyStatus.textContent = `Need at least 2 real players to start (${peers.length}/2 joined).`;
+      return;
+    }
+
     const usedColors = new Set();
     const participants = [];
 
@@ -2478,8 +2612,10 @@ class MazeCombatGame {
       });
     });
 
-    // Optional Host-added CPU bots
-    const botCount = clamp(Number(this.ui.lobbyBotSelect.value) || 0, 0, Math.max(0, 8 - participants.length));
+    // Automatically add CPU bots so total players is at least 4 (+ any extra Host-selected bots up to 8)
+    const autoFillBots = Math.max(0, 4 - participants.length);
+    const extraBots = Number(this.ui.lobbyBotSelect.value) || 0;
+    const botCount = clamp(autoFillBots + extraBots, 0, Math.max(0, 8 - participants.length));
     for (let b = 0; b < botCount; b++) {
       const free = PLAYER_COLORS.findIndex((_, i) => !usedColors.has(i));
       const cIdx = free !== -1 ? free : b % PLAYER_COLORS.length;
@@ -2523,10 +2659,12 @@ class MazeCombatGame {
   leaveToMenu() {
     this.cleanupNetwork();
     sfx.stopMusic();
+    this.weaponSys?.reset(false);
     this.mode = 'menu';
     this.isOnline = false;
     this.isSpectator = false;
     this.ui.hud.classList.add('hidden');
+    this.ui.startCountdown?.classList.add('hidden');
     this.ui.lobby.classList.add('hidden');
     this.ui.results.classList.add('hidden');
     this.ui.menu.classList.remove('hidden');
@@ -2548,6 +2686,7 @@ class MazeCombatGame {
     } else {
       this.timeLeft = MATCH_DURATION;
     }
+    this.weaponSys.reset(params.has('chest'));
     this.lastCountdownTick = 11;
     this.chestTimer = CHEST_FIRST_SPAWN;
     this.coinRespawnTimer = 2.4;
@@ -2603,7 +2742,27 @@ class MazeCombatGame {
     }
 
     this.updateLeaderboardUI(true);
-    sfx.startMusic('normal');
+    this.drawMinimap();
+
+    // 3-second pre-match countdown (3 -> 2 -> 1 -> GO!)
+    this.startCountdown = 3.0;
+    this.lastStartCountStep = 4;
+    this.goBannerTimer = 0;
+    this.ui.timer.textContent = formatTime(this.timeLeft);
+    sfx.stopMusic();
+    this.showStartCountdownStep('3', 'step-3', false);
+    this.lastStartCountStep = 3;
+  }
+
+  showStartCountdownStep(text, stepClass, isGo) {
+    if (!this.ui.startCountdown || !this.ui.startCountdownText) return;
+    this.ui.startCountdown.classList.remove('hidden');
+    const el = this.ui.startCountdownText;
+    el.textContent = text;
+    el.className = `start-countdown-text ${stepClass}`;
+    // Restart CSS pop animation cleanly on each digit
+    void el.offsetWidth;
+    sfx.playCountdownBeep(isGo);
   }
 
   spawnPlayer(cfg) {
@@ -2648,6 +2807,7 @@ class MazeCombatGame {
       aim: 0,
       targetAim: 0,
       coins: 0,
+      lastRenderedCoins: 0,
       cooldown: 0,
       invulnUntil: 0,
       lastHitShotId: null,
@@ -2668,6 +2828,7 @@ class MazeCombatGame {
     };
 
     this.players.set(player.id, player);
+    this.weaponSys.initPlayerState(player);
     return player;
   }
 
@@ -3056,6 +3217,10 @@ class MazeCombatGame {
 
   handleMinionHitPlayer(minion, victim) {
     const now = performance.now() / 1000;
+    if (this.weaponSys.isPlayerShielded(victim, now)) {
+      this.weaponSys.flashShieldRipple(victim);
+      return;
+    }
     if (now < victim.minionImmunityUntil || now < victim.bossImmunityUntil) return;
     victim.minionImmunityUntil = now + MINION_HIT_IMMUNITY;
     victim.flashTimer = 0.32;
@@ -3335,6 +3500,10 @@ class MazeCombatGame {
 
   handleBossSlamPlayer(boss, victim) {
     const now = performance.now() / 1000;
+    if (this.weaponSys.isPlayerShielded(victim, now)) {
+      this.weaponSys.flashShieldRipple(victim);
+      return;
+    }
     if (now < victim.bossImmunityUntil) return;
     victim.bossImmunityUntil = now + BOSS_HIT_IMMUNITY;
     victim.flashTimer = 0.4;
@@ -3582,11 +3751,16 @@ class MazeCombatGame {
       b.rig.leftArm.rotation.x = -stomp * 0.55 - slamSwing;
       b.rig.rightArm.rotation.x = stomp * 0.55 - slamSwing;
 
-      // Blue-white frost/stagger flash when slowed by shotgun fire
+      // Blue-white frost/stagger flash when slowed by shotgun fire; otherwise glowing ruby-gold shine!
       const isSlowed = b.slowTimer > 0;
       b.rig.flashMats.forEach((m) => {
-        m.emissive.setHex(isSlowed ? 0x60a5fa : 0x000000);
-        m.emissiveIntensity = isSlowed ? 0.55 : 0;
+        if (isSlowed) {
+          m.emissive.setHex(0x60a5fa);
+          m.emissiveIntensity = 0.85;
+        } else {
+          m.emissive.setHex(m.userData.baseEmissive ?? 0x9f1239);
+          m.emissiveIntensity = m.userData.baseEmissiveIntensity ?? 0.55;
+        }
       });
     }
   }
@@ -3728,6 +3902,13 @@ class MazeCombatGame {
   spawnShotgunVfx(x, z, aim, isLocal) {
     sfx.playShotgun(isLocal ? 0.48 : 0.22);
 
+    // Reuse permanent pooled muzzle flash PointLight (ZERO shader recompiles!)
+    if (this.muzzleFlashLight) {
+      this.muzzleFlashLight.position.set(x, 0.85, z);
+      this.muzzleFlashLight.intensity = 4.2;
+      this.muzzleLightTimer = 0.085;
+    }
+
     // Bright Muzzle Flash Star
     const flash = new THREE.Mesh(
       SHARED_FLASH_GEO,
@@ -3738,13 +3919,8 @@ class MazeCombatGame {
     flash.rotation.y = aim;
     this.vfxGroup.add(flash);
 
-    const flashLight = new THREE.PointLight(0xff8c00, 4.0, 6.0);
-    flashLight.position.set(x, 0.8, z);
-    this.vfxGroup.add(flashLight);
-
     this.particles.push({
       mesh: flash,
-      extraLight: flashLight,
       disposeMat: true,
       vx: Math.sin(aim) * 1.5,
       vy: 0,
@@ -3754,8 +3930,9 @@ class MazeCombatGame {
       grow: 2.2,
     });
 
-    // Billowing Smoke Puffs
-    for (let i = 0; i < 5; i++) {
+    // Billowing Smoke Puffs (capped cleanly so large firefights stay 60fps)
+    const smokeCount = this.particles.length > 50 ? 2 : 4;
+    for (let i = 0; i < smokeCount; i++) {
       const smoke = new THREE.Mesh(
         SHARED_SMOKE_GEO,
         new THREE.MeshBasicMaterial({ color: 0xd1d5db, transparent: true, opacity: 0.62 })
@@ -3772,8 +3949,8 @@ class MazeCombatGame {
         vx: Math.sin(sa) * spd,
         vy: 0.9 + Math.random() * 0.6,
         vz: Math.cos(sa) * spd,
-        life: 0.34 + Math.random() * 0.16,
-        maxLife: 0.5,
+        life: 0.32 + Math.random() * 0.14,
+        maxLife: 0.46,
         grow: 2.5,
         drag: 4.5,
       });
@@ -3781,7 +3958,9 @@ class MazeCombatGame {
   }
 
   spawnSparks(x, y, z, colorHex = 0xff922b, count = 7) {
-    for (let i = 0; i < count; i++) {
+    const budget = Math.max(0, 68 - this.particles.length);
+    const actual = Math.min(count, budget);
+    for (let i = 0; i < actual; i++) {
       const spark = new THREE.Mesh(
         SHARED_SPARK_GEO,
         new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 1 })
@@ -3917,34 +4096,37 @@ class MazeCombatGame {
   bfsPath(startTx, startTz, goalTx, goalTz) {
     if (startTx === goalTx && startTz === goalTz) return [];
     const key = (x, z) => z * MAZE_SIZE + x;
-    const visited = new Uint8Array(MAZE_SIZE * MAZE_SIZE);
-    const parent = new Int16Array(MAZE_SIZE * MAZE_SIZE).fill(-1);
-    const queue = [key(startTx, startTz)];
-    visited[queue[0]] = 1;
-
-    const dirs = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+    BFS_VISITED.fill(0);
+    BFS_PARENT.fill(-1);
+    const startKey = key(startTx, startTz);
     const targetKey = key(goalTx, goalTz);
-    let found = false;
 
     let head = 0;
-    while (head < queue.length) {
-      const cur = queue[head++];
+    let tail = 0;
+    BFS_QUEUE[tail++] = startKey;
+    BFS_VISITED[startKey] = 1;
+
+    const dirs = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+    let found = false;
+
+    while (head < tail) {
+      const cur = BFS_QUEUE[head++];
       if (cur === targetKey) {
         found = true;
         break;
       }
       const cx = cur % MAZE_SIZE;
-      const cz = Math.floor(cur / MAZE_SIZE);
-      for (const [dx, dz] of dirs) {
-        const nx = cx + dx;
-        const nz = cz + dz;
+      const cz = (cur - cx) / MAZE_SIZE;
+      for (let d = 0; d < 4; d++) {
+        const nx = cx + dirs[d][0];
+        const nz = cz + dirs[d][1];
         if (nx <= 0 || nz <= 0 || nx >= MAZE_SIZE - 1 || nz >= MAZE_SIZE - 1) continue;
         if (this.maze.grid[nz][nx] !== 0) continue;
-        const nk = key(nx, nz);
-        if (!visited[nk]) {
-          visited[nk] = 1;
-          parent[nk] = cur;
-          queue.push(nk);
+        const nk = nz * MAZE_SIZE + nx;
+        if (!BFS_VISITED[nk]) {
+          BFS_VISITED[nk] = 1;
+          BFS_PARENT[nk] = cur;
+          BFS_QUEUE[tail++] = nk;
         }
       }
     }
@@ -3952,10 +4134,10 @@ class MazeCombatGame {
     if (!found) return [];
     const path = [];
     let cur = targetKey;
-    const startKey = key(startTx, startTz);
     while (cur !== startKey && cur !== -1) {
-      path.push({ tx: cur % MAZE_SIZE, tz: Math.floor(cur / MAZE_SIZE) });
-      cur = parent[cur];
+      const px = cur % MAZE_SIZE;
+      path.push({ tx: px, tz: (cur - px) / MAZE_SIZE });
+      cur = BFS_PARENT[cur];
     }
     path.reverse();
     return path;
@@ -3995,8 +4177,13 @@ class MazeCombatGame {
       const myT = worldToTile(bot.x, bot.z);
       let goalT = null;
 
-      // Priority 1: Bonus treasure chest in center if active & within reasonable distance
-      if (this.bonusChest?.active && Math.hypot(bot.x, bot.z) < 16) {
+      // Priority 1: Landed Mystery Treasure Chest nearby if bot has no weapon yet
+      const nearbyChest = !bot.heldWeapon
+        ? this.weaponSys.chests.find((ch) => ch.landed && Math.hypot(ch.x - bot.x, ch.z - bot.z) < 12)
+        : null;
+      if (nearbyChest) {
+        goalT = worldToTile(nearbyChest.x, nearbyChest.z);
+      } else if (this.bonusChest?.active && Math.hypot(bot.x, bot.z) < 16) {
         goalT = { tx: 9, tz: 9 };
       }
       // Priority 2: Hunt nearby enemy carrying coins, or hunt the #1 leader when trailing
@@ -4147,6 +4334,50 @@ class MazeCombatGame {
   // --------------------------------------------------------------------------
   // LOCAL INPUT COMPUTATION
   // --------------------------------------------------------------------------
+  findAutoAimAngle(me) {
+    if (!me) return null;
+    const maxRange = PELLET_RANGE * 1.15;
+
+    // Priority 1: Nearest visible enemy player in range
+    let bestTarget = null;
+    let bestDist = maxRange;
+    for (const p of this.players.values()) {
+      if (p.id === me.id) continue;
+      const d = Math.hypot(p.x - me.x, p.z - me.z);
+      if (d < bestDist && this.hasLineOfSight(me.x, me.z, p.x, p.z)) {
+        bestDist = d;
+        bestTarget = p;
+      }
+    }
+    if (bestTarget) return Math.atan2(bestTarget.x - me.x, bestTarget.z - me.z);
+
+    // Priority 2: Nearest visible killable Normal Enemy (Minion)
+    bestDist = maxRange;
+    for (const m of this.minions) {
+      if (!m.alive) continue;
+      const d = Math.hypot(m.x - me.x, m.z - me.z);
+      if (d < bestDist && this.hasLineOfSight(me.x, me.z, m.x, m.z)) {
+        bestDist = d;
+        bestTarget = m;
+      }
+    }
+    if (bestTarget) return Math.atan2(bestTarget.x - me.x, bestTarget.z - me.z);
+
+    // Priority 3: Nearest visible Giant Boss Monster (so you can slow it while retreating!)
+    bestDist = maxRange;
+    for (const b of this.bosses) {
+      if (!b.active) continue;
+      const d = Math.hypot(b.x - me.x, b.z - me.z);
+      if (d < bestDist && this.hasLineOfSight(me.x, me.z, b.x, b.z)) {
+        bestDist = d;
+        bestTarget = b;
+      }
+    }
+    if (bestTarget) return Math.atan2(bestTarget.x - me.x, bestTarget.z - me.z);
+
+    return null;
+  }
+
   getLocalInput() {
     let mx = 0;
     let mz = 0;
@@ -4169,7 +4400,11 @@ class MazeCombatGame {
     const me = this.players.get(this.localId);
     let aim = me ? me.aim : 0;
 
-    if (me && this.mouseActive) {
+    // Auto-Aim Assist: automatically locks onto nearest visible opponent / minion / boss in range!
+    const autoAngle = this.autoAimEnabled ? this.findAutoAimAngle(me) : null;
+    if (autoAngle !== null) {
+      aim = autoAngle;
+    } else if (me && this.mouseActive) {
       this.raycaster.setFromCamera(this.mouseNdc, this.camera);
       if (this.raycaster.ray.intersectPlane(this.groundPlane, this.mouseWorld)) {
         aim = Math.atan2(this.mouseWorld.x - me.x, this.mouseWorld.z - me.z);
@@ -4384,6 +4619,29 @@ class MazeCombatGame {
   // SIMULATION STEP
   // --------------------------------------------------------------------------
   updateSimulation(dt) {
+    // Handle 3-2-1-GO pre-match countdown (freezes match timer & movement until GO!)
+    if (this.startCountdown > 0) {
+      this.startCountdown = Math.max(0, this.startCountdown - dt);
+      const step = Math.ceil(this.startCountdown);
+      if (step > 0 && step < this.lastStartCountStep) {
+        this.lastStartCountStep = step;
+        this.showStartCountdownStep(String(step), `step-${step}`, false);
+      }
+      if (this.startCountdown <= 0) {
+        this.showStartCountdownStep('GO!', 'step-go', true);
+        this.goBannerTimer = 0.65;
+        sfx.startMusic('normal');
+      }
+      return;
+    }
+
+    if (this.goBannerTimer > 0) {
+      this.goBannerTimer -= dt;
+      if (this.goBannerTimer <= 0) {
+        this.ui.startCountdown?.classList.add('hidden');
+      }
+    }
+
     // Banner auto-hide
     if (this.bannerTimer > 0) {
       this.bannerTimer -= dt;
@@ -4468,7 +4726,17 @@ class MazeCombatGame {
           }
         }
 
-        // Apply movement + knockback decay
+        // Enforce Freeze/Stun immobilization and Slime Reversed Controls
+        if (this.weaponSys.isPlayerImmobilized(p, nowSec)) {
+          input.mx = 0;
+          input.mz = 0;
+          input.wantFire = false;
+        } else if (this.weaponSys.isPlayerReversed(p, nowSec)) {
+          input.mx = -input.mx;
+          input.mz = -input.mz;
+        }
+
+        // Apply movement + knockback decay (Ghost Cloak walks straight through brick walls!)
         const dx = (input.mx * PLAYER_SPEED + p.knockX) * dt;
         const dz = (input.mz * PLAYER_SPEED + p.knockZ) * dt;
         p.knockX *= Math.exp(-10 * dt);
@@ -4476,7 +4744,13 @@ class MazeCombatGame {
 
         const prevX = p.x;
         const prevZ = p.z;
-        const moved = this.moveWithCollision(p.x, p.z, dx, dz, PLAYER_RADIUS);
+        let moved;
+        if (this.weaponSys.isPlayerGhost(p, nowSec)) {
+          const limit = HALF_WORLD - TILE_SIZE - PLAYER_RADIUS;
+          moved = { x: clamp(p.x + dx, -limit, limit), z: clamp(p.z + dz, -limit, limit) };
+        } else {
+          moved = this.moveWithCollision(p.x, p.z, dx, dz, PLAYER_RADIUS);
+        }
         p.x = moved.x;
         p.z = moved.z;
         p.vx = (p.x - prevX) / Math.max(dt, 0.001);
@@ -4509,13 +4783,31 @@ class MazeCombatGame {
         if (p.id === this.localId && localInput) {
           const prevX = p.x;
           const prevZ = p.z;
-          const moved = this.moveWithCollision(
-            p.x,
-            p.z,
-            localInput.mx * PLAYER_SPEED * dt,
-            localInput.mz * PLAYER_SPEED * dt,
-            PLAYER_RADIUS
-          );
+          let lmx = localInput.mx;
+          let lmz = localInput.mz;
+          if (this.weaponSys.isPlayerImmobilized(p, nowSec)) {
+            lmx = 0;
+            lmz = 0;
+          } else if (this.weaponSys.isPlayerReversed(p, nowSec)) {
+            lmx = -lmx;
+            lmz = -lmz;
+          }
+          let moved;
+          if (this.weaponSys.isPlayerGhost(p, nowSec)) {
+            const limit = HALF_WORLD - TILE_SIZE - PLAYER_RADIUS;
+            moved = {
+              x: clamp(p.x + lmx * PLAYER_SPEED * dt, -limit, limit),
+              z: clamp(p.z + lmz * PLAYER_SPEED * dt, -limit, limit),
+            };
+          } else {
+            moved = this.moveWithCollision(
+              p.x,
+              p.z,
+              lmx * PLAYER_SPEED * dt,
+              lmz * PLAYER_SPEED * dt,
+              PLAYER_RADIUS
+            );
+          }
           p.x = moved.x;
           p.z = moved.z;
           p.vx = (p.x - prevX) / Math.max(dt, 0.001);
@@ -4606,7 +4898,8 @@ class MazeCombatGame {
       });
     }
 
-    // 2. Host Coin Respawn, Normal Minions, Boss Monsters & Bonus Chest Timer
+    // 2. Host Coin Respawn, Mystery Chests & Special Weapons, Normal Minions, Boss Monsters
+    this.weaponSys.update(dt, nowSec);
     this.updateMinions(dt);
     this.updateBossMonsters(dt);
 
@@ -4685,11 +4978,20 @@ class MazeCombatGame {
         }
       }
 
-      // Hit detection (Host is authoritative; visual-only pellets on clients vanish on overlap)
+      // Hit detection (Host is authoritative; Bubble Shield reflects pellets back at attacker!)
       if (!remove) {
         for (const victim of this.players.values()) {
           if (victim.id === pel.shooterId) continue;
           if (Math.hypot(pel.x - victim.x, pel.z - victim.z) < PLAYER_RADIUS + 0.16) {
+            if (this.weaponSys.isPlayerShielded(victim, nowSec)) {
+              this.weaponSys.flashShieldRipple(victim);
+              pel.shooterId = victim.id;
+              pel.vx = -pel.vx;
+              pel.vz = -pel.vz;
+              pel.dist = 0;
+              pel.mesh.rotation.y += Math.PI;
+              break;
+            }
             if (this.isHost) {
               const registered = this.handlePelletHit(pel, victim);
               if (registered) remove = true;
@@ -4737,15 +5039,23 @@ class MazeCombatGame {
       this.bonusChest.mesh.rotation.y = Math.sin(nowSec * 1.4) * 0.12;
     }
 
-    // Flickering wall torches & braziers
+    // Flickering wall torches & permanent warm dungeon lights
     this.torchFlames.forEach((tf) => {
       const flick = 0.85 + Math.sin(nowSec * 14 + tf.phase) * 0.15 + Math.sin(nowSec * 23 + tf.phase * 2) * 0.08;
       tf.mesh.scale.set(flick, 0.9 + flick * 0.25, flick);
       tf.outer.scale.setScalar(0.88 + flick * 0.18);
     });
-    this.torchLights.forEach((tl) => {
-      tl.light.intensity = tl.base * (0.88 + Math.sin(nowSec * 11 + tl.phase) * 0.12);
-    });
+    if (this.fixedTorchLights) {
+      this.fixedTorchLights.forEach((tl) => {
+        tl.light.intensity = tl.base * (0.90 + Math.sin(nowSec * 10 + tl.phase) * 0.10);
+      });
+    }
+    if (this.muzzleLightTimer > 0) {
+      this.muzzleLightTimer -= dt;
+      if (this.muzzleLightTimer <= 0 && this.muzzleFlashLight) {
+        this.muzzleFlashLight.intensity = 0;
+      }
+    }
 
     // Leader golden crown
     const sorted = this.getSortedPlayers();
@@ -4834,13 +5144,12 @@ class MazeCombatGame {
       dc.mesh.rotation.y += dt * 16;
     }
 
-    // Normal Enemies floating 5-segment HP bars
+    // Normal Enemies floating 3-segment HP bars (GPU transform3d -> zero layout reflow!)
     for (const m of this.minions) {
       if (!m.alive) continue;
       const mProj = this.projectToScreen(m.x, 1.82, m.z);
       if (mProj.visible) {
-        m.hpEl.style.left = `${mProj.x}px`;
-        m.hpEl.style.top = `${mProj.y}px`;
+        m.hpEl.style.transform = `translate3d(${mProj.x | 0}px, ${mProj.y | 0}px, 0) translate(-50%, -100%)`;
         m.hpEl.style.opacity = '1';
       } else {
         m.hpEl.style.opacity = '0';
@@ -4852,13 +5161,9 @@ class MazeCombatGame {
       if (!boss.active) continue;
       const s = 1 + Math.sin(nowSec * 7 + boss.id) * 0.14;
       boss.rig.aura.scale.set(s, s, 1);
-      if (boss.rig.bossLight) {
-        boss.rig.bossLight.intensity = 3.2 + Math.sin(nowSec * 9 + boss.id) * 0.6;
-      }
       const bProj = this.projectToScreen(boss.x, 5.05, boss.z);
       if (bProj.visible) {
-        boss.tagEl.style.left = `${bProj.x}px`;
-        boss.tagEl.style.top = `${bProj.y}px`;
+        boss.tagEl.style.transform = `translate3d(${bProj.x | 0}px, ${bProj.y | 0}px, 0) translate(-50%, -100%)`;
         boss.tagEl.style.opacity = '1';
       } else {
         boss.tagEl.style.opacity = '0';
@@ -4876,19 +5181,20 @@ class MazeCombatGame {
       }
       fp.y += dt * 1.35;
       const proj = this.projectToScreen(fp.x, fp.y, fp.z);
-      fp.el.style.left = `${proj.x}px`;
-      fp.el.style.top = `${proj.y}px`;
+      fp.el.style.transform = `translate3d(${proj.x | 0}px, ${proj.y | 0}px, 0) translate(-50%, -50%)`;
       fp.el.style.opacity = String(clamp(1 - Math.pow(fp.age / fp.life, 2), 0, 1));
     }
 
     // Update projected player name & coin tags
     this.players.forEach((p) => {
-      p.coinNumEl.textContent = String(p.coins);
+      if (p.coins !== p.lastRenderedCoins) {
+        p.lastRenderedCoins = p.coins;
+        p.coinNumEl.textContent = String(p.coins);
+      }
       const labelY = p.rig.crown.visible ? (p.rig.labelCrownY || 1.98) : (p.rig.labelBaseY || 1.56);
       const proj = this.projectToScreen(p.x, labelY, p.z);
       if (proj.visible) {
-        p.tagEl.style.left = `${proj.x}px`;
-        p.tagEl.style.top = `${proj.y}px`;
+        p.tagEl.style.transform = `translate3d(${proj.x | 0}px, ${proj.y | 0}px, 0) translate(-50%, -100%)`;
         p.tagEl.style.opacity = '1';
       } else {
         p.tagEl.style.opacity = '0';
@@ -4897,11 +5203,16 @@ class MazeCombatGame {
   }
 
   projectToScreen(wx, wy, wz) {
-    const v = new THREE.Vector3(wx, wy, wz).project(this.camera);
+    TMP_PROJ_VEC.set(wx, wy, wz).project(this.camera);
     return {
-      x: (v.x * 0.5 + 0.5) * window.innerWidth,
-      y: (-v.y * 0.5 + 0.5) * window.innerHeight,
-      visible: v.z < 1 && v.x >= -1.2 && v.x <= 1.2 && v.y >= -1.2 && v.y <= 1.2,
+      x: (TMP_PROJ_VEC.x * 0.5 + 0.5) * window.innerWidth,
+      y: (-TMP_PROJ_VEC.y * 0.5 + 0.5) * window.innerHeight,
+      visible:
+        TMP_PROJ_VEC.z < 1 &&
+        TMP_PROJ_VEC.x >= -1.2 &&
+        TMP_PROJ_VEC.x <= 1.2 &&
+        TMP_PROJ_VEC.y >= -1.2 &&
+        TMP_PROJ_VEC.y <= 1.2,
     };
   }
 
@@ -4959,7 +5270,8 @@ class MazeCombatGame {
     if (instant) {
       this.camera.position.set(0, camHeight, zTilt);
     } else {
-      this.camera.position.lerp(new THREE.Vector3(0, camHeight, zTilt), 0.12);
+      TMP_SPEC_VEC.set(0, camHeight, zTilt);
+      this.camera.position.lerp(TMP_SPEC_VEC, 0.12);
     }
     this.camera.lookAt(0, 0, 0.8);
   }
@@ -5025,15 +5337,8 @@ class MazeCombatGame {
     const h = this.minimapCanvas.height;
     const cell = w / MAZE_SIZE;
 
-    ctx.clearRect(0, 0, w, h);
-
-    // Draw maze walls & floor
-    for (let z = 0; z < MAZE_SIZE; z++) {
-      for (let x = 0; x < MAZE_SIZE; x++) {
-        ctx.fillStyle = this.maze.grid[z][x] === 1 ? '#64748b' : '#1e293b';
-        ctx.fillRect(x * cell, z * cell, cell + 0.4, cell + 0.4);
-      }
-    }
+    // Single fast blit of pre-rendered static 19x19 maze walls
+    ctx.drawImage(this.minimapWallCache, 0, 0);
 
     // Bonus chest pulsing square in center
     if (this.bonusChest?.active) {
@@ -5097,6 +5402,9 @@ class MazeCombatGame {
         this.drawMiniCrown(ctx, mx, mz - 10);
       }
     }
+
+    // Mystery Parachute Chest markers on Minimap
+    this.weaponSys.drawMinimapMarkers(ctx, w, h, HALF_WORLD, MAZE_SIZE * TILE_SIZE);
 
     // Killable Normal Enemy markers on Minimap (small purple-orange diamonds)
     for (const m of this.minions) {
@@ -5167,6 +5475,7 @@ class MazeCombatGame {
   finishMatch(standings) {
     this.mode = 'results';
     sfx.stopMusic();
+    this.weaponSys?.reset(false);
     this.fireHeld = false;
     this.keys.clear();
     this.ui.hud.classList.add('hidden');
@@ -5245,9 +5554,13 @@ class MazeCombatGame {
         this.updatePlayerCamera(dt);
       }
 
-      // Refresh HUD leaderboard & minimap smoothly
+      // Refresh HUD leaderboard & throttled 20Hz minimap
       this.updateLeaderboardUI();
-      this.drawMinimap();
+      this.minimapTimer -= dt;
+      if (this.minimapTimer <= 0) {
+        this.minimapTimer = 0.05;
+        this.drawMinimap();
+      }
     } else {
       // Gentle slow camera orbit over the dungeon arena while in menu/lobby
       const angle = nowSec * 0.14;
