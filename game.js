@@ -227,12 +227,19 @@ function uid() {
 class SoundFX {
   constructor() {
     this.ctx = null;
+    this.masterOut = null;
     this.muted = false;
     this.musicMuted = false;
     this.musicGain = null;
     this.musicMode = 'off'; // 'off' | 'normal' | 'boss'
     this.musicTimer = null;
     this.musicStep = 0;
+
+    // Auto-unlock Web Audio on ANY user gesture (critical for iOS Safari, Android Chrome & Online clients)
+    const gestureUnlock = () => this.unlock();
+    ['pointerdown', 'touchstart', 'touchend', 'click', 'keydown'].forEach((evt) => {
+      window.addEventListener(evt, gestureUnlock, { passive: true, capture: true });
+    });
   }
 
   unlock() {
@@ -240,14 +247,38 @@ class SoundFX {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (AC) {
         this.ctx = new AC();
+        // Soft limiter/compressor so punchy SFX + BGM stay loud, clean, and never clip
+        const comp = this.ctx.createDynamicsCompressor();
+        comp.threshold.value = -10;
+        comp.knee.value = 18;
+        comp.ratio.value = 6;
+        comp.attack.value = 0.005;
+        comp.release.value = 0.15;
+        comp.connect(this.ctx.destination);
+        this.masterOut = comp;
+
         this.musicGain = this.ctx.createGain();
-        this.musicGain.gain.value = this.musicMuted ? 0 : 0.24;
-        this.musicGain.connect(this.ctx.destination);
+        this.musicGain.gain.value = this.musicMuted ? 0 : 0.52;
+        this.musicGain.connect(this.masterOut);
       }
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') {
+        this.ctx.resume().catch(() => {});
+      }
+      // iOS Safari hardware audio wake-up (1-sample silent buffer inside user gesture)
+      try {
+        const silent = this.ctx.createBuffer(1, 1, 22050);
+        const src = this.ctx.createBufferSource();
+        src.buffer = silent;
+        src.connect(this.ctx.destination);
+        src.start(0);
+      } catch (_) {}
     }
+  }
+
+  get out() {
+    return this.masterOut || (this.ctx ? this.ctx.destination : null);
   }
 
   toggleMute() {
@@ -258,7 +289,7 @@ class SoundFX {
   toggleMusic() {
     this.musicMuted = !this.musicMuted;
     if (this.musicGain && this.ctx) {
-      this.musicGain.gain.setTargetAtTime(this.musicMuted ? 0 : 0.24, this.ctx.currentTime, 0.05);
+      this.musicGain.gain.setTargetAtTime(this.musicMuted ? 0 : 0.52, this.ctx.currentTime, 0.05);
     }
     return this.musicMuted;
   }
@@ -372,13 +403,13 @@ class SoundFX {
       ];
       const chord = [293.66, 261.63, 233.08, 261.63][Math.floor(step / 8)];
 
-      if (bass[step]) this.playSynthNote(bass[step], 0.16, 'triangle', 0.36, now, 900);
-      if (lead[step]) this.playSynthNote(lead[step], 0.14, 'square', 0.14, now, 1800);
-      if (step % 4 === 2) this.playSynthNote(chord, 0.11, 'triangle', 0.10, now, 1200);
+      if (bass[step]) this.playSynthNote(bass[step], 0.16, 'triangle', 0.44, now, 1000);
+      if (lead[step]) this.playSynthNote(lead[step], 0.15, 'square', 0.24, now, 2200);
+      if (step % 4 === 2) this.playSynthNote(chord, 0.12, 'triangle', 0.16, now, 1400);
 
-      if (step % 4 === 0) this.playDrum('kick', now, 0.30);
-      if (step % 8 === 4) this.playDrum('snare', now, 0.14);
-      if (step % 2 === 1) this.playDrum('hat', now, 0.06);
+      if (step % 4 === 0) this.playDrum('kick', now, 0.42);
+      if (step % 8 === 4) this.playDrum('snare', now, 0.22);
+      if (step % 2 === 1) this.playDrum('hat', now, 0.10);
     } else {
       // Intense Boss Chase Mode! Fast, dark driving Phrygian/minor synth tension
       const bass = [
@@ -394,17 +425,18 @@ class SoundFX {
         698.46, 659.25, 587.33, 523.25, 466.16, 440.0, 392.0, 329.63,
       ];
 
-      if (bass[step]) this.playSynthNote(bass[step], 0.11, 'sawtooth', 0.25, now, 750);
-      if (lead[step]) this.playSynthNote(lead[step], 0.10, 'square', 0.17, now, 2400);
+      if (bass[step]) this.playSynthNote(bass[step], 0.11, 'sawtooth', 0.34, now, 900);
+      if (lead[step]) this.playSynthNote(lead[step], 0.11, 'square', 0.26, now, 2600);
 
-      if (step % 4 === 0 || step % 16 === 10) this.playDrum('kick', now, 0.40);
-      if (step % 4 === 2) this.playDrum('snare', now, 0.18);
-      this.playDrum('hat', now, step % 2 === 0 ? 0.08 : 0.045);
+      if (step % 4 === 0 || step % 16 === 10) this.playDrum('kick', now, 0.50);
+      if (step % 4 === 2) this.playDrum('snare', now, 0.26);
+      this.playDrum('hat', now, step % 2 === 0 ? 0.12 : 0.07);
     }
   }
 
-  playShotgun(volume = 0.28) {
-    if (this.muted || !this.ctx) return;
+  playShotgun(volume = 0.44) {
+    if (this.muted || !this.ctx || !this.out) return;
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
     const now = this.ctx.currentTime;
 
     // Punchy noise burst
@@ -419,31 +451,32 @@ class SoundFX {
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1600, now);
-    filter.frequency.exponentialRampToValueAtTime(220, now + 0.2);
+    filter.frequency.setValueAtTime(1800, now);
+    filter.frequency.exponentialRampToValueAtTime(240, now + 0.2);
 
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(volume, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
 
-    noise.connect(filter).connect(gain).connect(this.ctx.destination);
+    noise.connect(filter).connect(gain).connect(this.out);
     noise.start(now);
 
     // Low boom thump
     const osc = this.ctx.createOscillator();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(155, now);
+    osc.frequency.setValueAtTime(160, now);
     osc.frequency.exponentialRampToValueAtTime(38, now + 0.14);
     const og = this.ctx.createGain();
-    og.gain.setValueAtTime(volume * 0.85, now);
+    og.gain.setValueAtTime(volume * 0.9, now);
     og.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-    osc.connect(og).connect(this.ctx.destination);
+    osc.connect(og).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.16);
   }
 
   playCoin(pitchOffset = 0) {
-    if (this.muted || !this.ctx) return;
+    if (this.muted || !this.ctx || !this.out) return;
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'sine';
@@ -452,31 +485,33 @@ class SoundFX {
     osc.frequency.setValueAtTime(base * 1.32, now + 0.055);
 
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.setValueAtTime(0.26, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
-    osc.connect(gain).connect(this.ctx.destination);
+    osc.connect(gain).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.2);
   }
 
   playHitSteal() {
-    if (this.muted || !this.ctx) return;
+    if (this.muted || !this.ctx || !this.out) return;
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(260, now);
     osc.frequency.exponentialRampToValueAtTime(90, now + 0.12);
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.setValueAtTime(0.28, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-    osc.connect(gain).connect(this.ctx.destination);
+    osc.connect(gain).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.15);
     this.playCoin(2);
   }
 
   playChest() {
-    if (this.muted || !this.ctx) return;
+    if (this.muted || !this.ctx || !this.out) return;
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
     const notes = [523.25, 659.25, 783.99, 1046.5];
     const now = this.ctx.currentTime;
     notes.forEach((freq, i) => {
@@ -484,86 +519,88 @@ class SoundFX {
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(freq, now + i * 0.07);
       const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(0.15, now + i * 0.07);
+      gain.gain.setValueAtTime(0.28, now + i * 0.07);
       gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.07 + 0.26);
-      osc.connect(gain).connect(this.ctx.destination);
+      osc.connect(gain).connect(this.out);
       osc.start(now + i * 0.07);
       osc.stop(now + i * 0.07 + 0.28);
     });
   }
 
   playTick() {
-    if (this.muted || !this.ctx) return;
+    if (this.muted || !this.ctx || !this.out) return;
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'square';
     osc.frequency.setValueAtTime(660, now);
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.05, now);
+    gain.gain.setValueAtTime(0.12, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
-    osc.connect(gain).connect(this.ctx.destination);
+    osc.connect(gain).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.06);
   }
 
   playMonsterRoar() {
-    if (this.muted || !this.ctx) return;
+    if (this.muted || !this.ctx || !this.out) return;
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
     const now = this.ctx.currentTime;
-    // Deep growling sawtooth sweep
     const osc = this.ctx.createOscillator();
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(140, now);
     osc.frequency.exponentialRampToValueAtTime(48, now + 0.72);
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(650, now);
+    filter.frequency.setValueAtTime(750, now);
     filter.frequency.exponentialRampToValueAtTime(180, now + 0.72);
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.32, now);
+    g.gain.setValueAtTime(0.48, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.76);
-    osc.connect(filter).connect(g).connect(this.ctx.destination);
+    osc.connect(filter).connect(g).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.78);
 
-    // Growl sub-harmonics
     const osc2 = this.ctx.createOscillator();
     osc2.type = 'square';
     osc2.frequency.setValueAtTime(75, now);
     osc2.frequency.exponentialRampToValueAtTime(34, now + 0.65);
     const g2 = this.ctx.createGain();
-    g2.gain.setValueAtTime(0.18, now);
+    g2.gain.setValueAtTime(0.28, now);
     g2.gain.exponentialRampToValueAtTime(0.001, now + 0.68);
-    osc2.connect(filter).connect(g2).connect(this.ctx.destination);
+    osc2.connect(filter).connect(g2).connect(this.out);
     osc2.start(now);
     osc2.stop(now + 0.7);
   }
 
   playArmorClang() {
-    if (this.muted || !this.ctx) return;
+    if (this.muted || !this.ctx || !this.out) return;
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(420, now);
     osc.frequency.exponentialRampToValueAtTime(175, now + 0.14);
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.18, now);
+    g.gain.setValueAtTime(0.32, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-    osc.connect(g).connect(this.ctx.destination);
+    osc.connect(g).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.16);
   }
 
   playMonsterSlam() {
-    if (this.muted || !this.ctx) return;
+    if (this.muted || !this.ctx || !this.out) return;
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(125, now);
     osc.frequency.exponentialRampToValueAtTime(30, now + 0.28);
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.34, now);
+    g.gain.setValueAtTime(0.48, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.30);
-    osc.connect(g).connect(this.ctx.destination);
+    osc.connect(g).connect(this.out);
     osc.start(now);
     osc.stop(now + 0.32);
     this.playCoin(-3);
@@ -3689,7 +3726,7 @@ class MazeCombatGame {
   }
 
   spawnShotgunVfx(x, z, aim, isLocal) {
-    sfx.playShotgun(isLocal ? 0.3 : 0.14);
+    sfx.playShotgun(isLocal ? 0.48 : 0.22);
 
     // Bright Muzzle Flash Star
     const flash = new THREE.Mesh(
