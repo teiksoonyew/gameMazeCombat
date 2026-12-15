@@ -319,9 +319,43 @@ html, body {
 }
 
 .boss-tag .player-tag-main {
-  font-size: 15px;
+  font-size: 16px;
   color: #ff4d4d;
   letter-spacing: 0.9px;
+}
+
+.minion-hp-wrap {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  pointer-events: none;
+  display: flex;
+  gap: 2px;
+  padding: 2px 3px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.55);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.7);
+  will-change: left, top, opacity;
+}
+
+.minion-hp-seg {
+  width: 7px;
+  height: 5px;
+  border-radius: 1.5px;
+  background: #4ade80;
+  transition: background 0.1s ease, opacity 0.1s ease;
+}
+
+.minion-hp-seg.empty {
+  background: rgba(100, 116, 139, 0.35);
+}
+
+.minion-hp-wrap.mid .minion-hp-seg:not(.empty) {
+  background: #facc15;
+}
+
+.minion-hp-wrap.low .minion-hp-seg:not(.empty) {
+  background: #f87171;
 }
 
 .icon-btn.muted {

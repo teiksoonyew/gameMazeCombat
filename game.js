@@ -45,7 +45,7 @@ const CHEST_RESPAWN_INTERVAL = 28;
 const CHEST_BONUS_COINS = 8;
 
 const BOSS_SPAWN_TIME = 30;         // Spawns during the final 30 seconds (00:30)
-const BOSS_RADIUS = 0.70;           // Slam & shotgun hitbox radius
+const BOSS_RADIUS = 0.85;           // Larger slam & shotgun hitbox matching 2x giant Boss
 const BOSS_WALL_RADIUS = 0.44;      // Sleek corridor sliding radius (never wedges in halls)
 const BOSS_BASE_SPEED = 5.30;       // Relentless chase right behind player speed (5.4)
 const BOSS_SLOW_MULT = 0.52;        // Slows down to ~52% when shot by a player
@@ -54,6 +54,24 @@ const BOSS_DETECT_RANGE = 16.5;     // Actively locks onto nearby characters wit
 const BOSS_HIT_IMMUNITY = 2.8;      // Immunity after a slam so Boss pivots to hunt others!
 const BOSS_KNOCKBACK = 10.5;
 const BOSS_COIN_DROP_RATIO = 0.10;  // Drops 10% of the slammed player's coins
+
+// Boss count scales with total players (humans + bots) in the match:
+// 1-3 players -> 1 Boss | 4 -> 2 | 5 -> 3 | 6 -> 4 | 7 -> 5 | 8 -> 6 (players - 2)
+function getBossCountForPlayers(playerCount) {
+  return playerCount <= 3 ? 1 : playerCount - 2;
+}
+
+// Normal killable enemies (appear 1 minute into the match, one-time wave)
+const MINION_SPAWN_TIME = 60;       // 01:00 remaining (1 minute after game start)
+const MINION_PER_PLAYER = 3;        // Total normal enemies = playerCount * 3
+const MINION_MAX_HP = 3;            // 1 pellet = 1 hit -> dies after 3 pellet hits
+const MINION_RADIUS = 0.44;         // Same size as player characters
+const MINION_SPEED = 4.25;          // Active chase & patrol, kiteable with shotgun
+const MINION_DETECT_RANGE = 12.0;   // Chases nearby players within ~6 tiles
+const MINION_HIT_IMMUNITY = 1.8;    // Anti-stunlock immunity on minion hit
+const MINION_KNOCKBACK = 7.2;
+const MINION_COIN_DROP_RATIO = 0.05;// Drops 5% of the hit player's coins onto floor
+const MINION_KILL_COINS = 3;        // Bursts 3 bonus gold coins onto floor when killed
 
 const PLAYER_COLORS = [
   {
@@ -1250,7 +1268,7 @@ function createTreasureChestMesh() {
   return g;
 }
 
-function createBossMonsterMesh() {
+function createBossMonsterMesh(withLight = true) {
   const root = new THREE.Group();
 
   const bodyMat = new THREE.MeshStandardMaterial({
@@ -1275,21 +1293,21 @@ function createBossMonsterMesh() {
   });
   const eyeMat = new THREE.MeshBasicMaterial({ color: 0xfff04d });
 
-  // Ground shadow & pulsing red danger aura ring
+  // Ground shadow & pulsing red danger aura ring (scaled for 2x giant boss)
   const shadow = new THREE.Mesh(
-    new THREE.CircleGeometry(0.82, 24),
-    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.52, depthWrite: false })
+    new THREE.CircleGeometry(1.18, 24),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.54, depthWrite: false })
   );
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.02;
   root.add(shadow);
 
   const aura = new THREE.Mesh(
-    new THREE.RingGeometry(0.74, 1.05, 28),
+    new THREE.RingGeometry(1.02, 1.38, 28),
     new THREE.MeshBasicMaterial({
       color: 0xef4444,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.68,
       side: THREE.DoubleSide,
       depthWrite: false,
     })
@@ -1299,6 +1317,8 @@ function createBossMonsterMesh() {
   root.add(aura);
 
   const body = new THREE.Group();
+  // +100% Giant Boss scale (2x towering height, chunky massive build)
+  body.scale.set(1.75, 2.0, 1.75);
   root.add(body);
 
   // Heavy Stomping Legs
@@ -1388,10 +1408,13 @@ function createBossMonsterMesh() {
     body.add(hornBase, hornTip);
   });
 
-  // Ominous red-orange boss glow light
-  const bossLight = new THREE.PointLight(0xff3b00, 3.6, 11.5, 1.4);
-  bossLight.position.set(0, 1.6, 0.4);
-  root.add(bossLight);
+  // Ominous red-orange boss glow light (capped per match to stay WebGL-friendly with up to 7 bosses)
+  let bossLight = null;
+  if (withLight) {
+    bossLight = new THREE.PointLight(0xff3b00, 3.6, 12.5, 1.4);
+    bossLight.position.set(0, 2.8, 0.4);
+    root.add(bossLight);
+  }
 
   return {
     root,
@@ -1403,6 +1426,110 @@ function createBossMonsterMesh() {
     aura,
     bossLight,
     flashMats: [bodyMat, armorMat],
+  };
+}
+
+// Player-sized killable Dungeon Minion / Imp (shared geometries for crisp 60fps even with 24 minions!)
+const MINION_SHADOW_GEO = new THREE.CircleGeometry(0.46, 16);
+const MINION_RING_GEO = new THREE.RingGeometry(0.42, 0.52, 18);
+const MINION_LEG_GEO = new THREE.BoxGeometry(0.20, 0.24, 0.24);
+const MINION_TORSO_GEO = new THREE.BoxGeometry(0.54, 0.52, 0.40);
+const MINION_HEAD_GEO = new THREE.BoxGeometry(0.48, 0.44, 0.46);
+const MINION_EAR_GEO = new THREE.ConeGeometry(0.10, 0.30, 5);
+const MINION_HORN_GEO = new THREE.ConeGeometry(0.06, 0.22, 5);
+const MINION_ARM_GEO = new THREE.BoxGeometry(0.16, 0.38, 0.18);
+const MINION_EYE_GEO = new THREE.BoxGeometry(0.11, 0.09, 0.06);
+
+function createMinionMesh() {
+  const root = new THREE.Group();
+
+  const skinMat = new THREE.MeshStandardMaterial({
+    color: 0x7c3aed,
+    roughness: 0.55,
+    metalness: 0.1,
+  });
+  const tunicMat = new THREE.MeshStandardMaterial({
+    color: 0x312e81,
+    roughness: 0.65,
+  });
+  const hornMat = new THREE.MeshStandardMaterial({
+    color: 0xfde68a,
+    roughness: 0.45,
+  });
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+
+  const shadow = new THREE.Mesh(
+    MINION_SHADOW_GEO,
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.38, depthWrite: false })
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.02;
+  root.add(shadow);
+
+  const ring = new THREE.Mesh(
+    MINION_RING_GEO,
+    new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.52,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.03;
+  root.add(ring);
+
+  const body = new THREE.Group();
+  // Match player character scale (~1.45-1.55 world units tall)
+  body.scale.setScalar(1.18);
+  root.add(body);
+
+  const leftLeg = new THREE.Mesh(MINION_LEG_GEO, tunicMat);
+  leftLeg.position.set(-0.15, 0.12, 0);
+  const rightLeg = new THREE.Mesh(MINION_LEG_GEO, tunicMat);
+  rightLeg.position.set(0.15, 0.12, 0);
+  body.add(leftLeg, rightLeg);
+
+  const torso = new THREE.Mesh(MINION_TORSO_GEO, tunicMat);
+  torso.position.y = 0.48;
+  torso.castShadow = true;
+  body.add(torso);
+
+  const leftArm = new THREE.Mesh(MINION_ARM_GEO, skinMat);
+  leftArm.position.set(-0.34, 0.52, 0.08);
+  leftArm.rotation.x = -0.5;
+  const rightArm = new THREE.Mesh(MINION_ARM_GEO, skinMat);
+  rightArm.position.set(0.34, 0.52, 0.08);
+  rightArm.rotation.x = -0.5;
+  body.add(leftArm, rightArm);
+
+  const head = new THREE.Mesh(MINION_HEAD_GEO, skinMat);
+  head.position.y = 0.96;
+  head.castShadow = true;
+  body.add(head);
+
+  // Pointy goblin ears & mini horns
+  [-1, 1].forEach((side) => {
+    const ear = new THREE.Mesh(MINION_EAR_GEO, skinMat);
+    ear.position.set(side * 0.34, 0.98, 0);
+    ear.rotation.z = -side * 1.15;
+    const horn = new THREE.Mesh(MINION_HORN_GEO, hornMat);
+    horn.position.set(side * 0.16, 1.24, 0.05);
+    horn.rotation.z = -side * 0.25;
+    const eye = new THREE.Mesh(MINION_EYE_GEO, eyeMat);
+    eye.position.set(side * 0.12, 0.98, 0.23);
+    body.add(ear, horn, eye);
+  });
+
+  return {
+    root,
+    body,
+    leftLeg,
+    rightLeg,
+    leftArm,
+    rightArm,
+    flashMats: [skinMat, tunicMat],
   };
 }
 
@@ -1489,8 +1616,10 @@ class MazeCombatGame {
     this.torchFlames = [];
     this.torchLights = [];
 
-    this.boss = null;
+    this.bosses = [];
     this.bossSpawned = false;
+    this.minions = [];
+    this.minionWaveSpawned = false;
     this.shakeTimer = 0;
     this.shakeIntensity = 0;
 
@@ -1626,8 +1755,10 @@ class MazeCombatGame {
     this.floatPopups = [];
     this.torchFlames = [];
     this.torchLights = [];
-    this.boss = null;
+    this.bosses = [];
     this.bossSpawned = false;
+    this.minions = [];
+    this.minionWaveSpawned = false;
     this.shakeTimer = 0;
     this.shakeIntensity = 0;
     this.bonusChest = null;
@@ -2372,8 +2503,14 @@ class MazeCombatGame {
     this.buildArena(seed);
 
     this.mode = 'playing';
-    const fastBossTest = new URLSearchParams(window.location.search).has('boss');
-    this.timeLeft = fastBossTest ? BOSS_SPAWN_TIME + 3 : MATCH_DURATION;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('boss')) {
+      this.timeLeft = BOSS_SPAWN_TIME + 3;
+    } else if (params.has('wave')) {
+      this.timeLeft = MINION_SPAWN_TIME + 3;
+    } else {
+      this.timeLeft = MATCH_DURATION;
+    }
     this.lastCountdownTick = 11;
     this.chestTimer = CHEST_FIRST_SPAWN;
     this.coinRespawnTimer = 2.4;
@@ -2480,6 +2617,7 @@ class MazeCombatGame {
       lastHitShotUntil: 0,
       flashTimer: 0,
       bossImmunityUntil: 0,
+      minionImmunityUntil: 0,
       recoil: 0,
       walkPhase: 0,
       rig,
@@ -2614,54 +2752,474 @@ class MazeCombatGame {
   }
 
   // --------------------------------------------------------------------------
-  // UNDEFEATABLE FINAL-30s BOSS MONSTER
+  // UNDEFEATABLE FINAL-30s BOSS MONSTERS (Count scales with player count)
   // --------------------------------------------------------------------------
-  spawnBossMonster() {
-    if (this.boss?.active) return;
-    this.bossSpawned = true;
+  findNearestWalkableTile(targetTx, targetTz) {
+    let best = { tx: 9, tz: 9 };
+    let bestDist = Infinity;
+    for (let z = 1; z < MAZE_SIZE - 1; z++) {
+      for (let x = 1; x < MAZE_SIZE - 1; x++) {
+        if (this.maze.grid[z][x] !== 0) continue;
+        const d = Math.hypot(x - targetTx, z - targetTz);
+        if (d < bestDist) {
+          bestDist = d;
+          best = { tx: x, tz: z };
+        }
+      }
+    }
+    return best;
+  }
 
-    const rig = createBossMonsterMesh();
-    rig.root.position.set(0, 0, 0);
+  createBossEntity(id, x, z, totalCount) {
+    // Cap PointLights at 3 bosses so even 7 simultaneous giant bosses run at 60 FPS on mobile WebGL
+    const rig = createBossMonsterMesh(id < 3);
+    rig.root.position.set(x, 0, z);
     this.entityGroup.add(rig.root);
 
+    const label = totalCount > 1 ? `☠️ BEAST #${id + 1}` : '☠️ DUNGEON BEAST';
     const tagEl = document.createElement('div');
     tagEl.className = 'player-tag boss-tag';
-    tagEl.innerHTML = `<div class="player-tag-main">☠️ DUNGEON BEAST</div>`;
+    tagEl.innerHTML = `<div class="player-tag-main">${label}</div>`;
     this.worldOverlay.appendChild(tagEl);
 
-    this.boss = {
+    return {
+      id,
       active: true,
-      x: 0,
-      z: 0,
-      targetX: 0,
-      targetZ: 0,
+      x,
+      z,
+      targetX: x,
+      targetZ: z,
       aim: 0,
       targetAim: 0,
       vx: 0,
       vz: 0,
       slowTimer: 0,
       slamAnim: 0,
-      walkPhase: 0,
+      walkPhase: id * 1.4,
       aiPath: [],
       repathTimer: 0,
       patrolTarget: null,
       chasing: false,
       stuckTimer: 0,
-      lastCheckX: 0,
-      lastCheckZ: 0,
+      lastCheckX: x,
+      lastCheckZ: z,
       rig,
       tagEl,
     };
+  }
+
+  spawnBossMonsters(syncedSpawns = null) {
+    if (this.bosses.length > 0) return;
+    this.bossSpawned = true;
+
+    let spawnList = syncedSpawns;
+    if (!spawnList) {
+      const count = getBossCountForPlayers(this.players.size);
+      // 7 distinct arena anchors so up to 7 giant bosses (8-player room) spread cleanly!
+      const preferredAnchors = [
+        [9, 9],   // Boss 1: Central courtyard
+        [5, 13],  // Boss 2: Lower-left mid-arena
+        [13, 5],  // Boss 3: Upper-right mid-arena
+        [5, 5],   // Boss 4: Upper-left mid-arena
+        [13, 13], // Boss 5: Lower-right mid-arena
+        [9, 3],   // Boss 6: North corridor
+        [9, 15],  // Boss 7: South corridor
+      ];
+      spawnList = [];
+      for (let i = 0; i < count; i++) {
+        const [ax, az] = preferredAnchors[i % preferredAnchors.length];
+        const t = this.findNearestWalkableTile(ax, az);
+        const w = tileToWorld(t.tx, t.tz);
+        spawnList.push({ id: i, x: Number(w.x.toFixed(2)), z: Number(w.z.toFixed(2)) });
+      }
+    }
+
+    const total = spawnList.length;
+    spawnList.forEach((sp) => {
+      const boss = this.createBossEntity(sp.id, sp.x, sp.z, total);
+      this.bosses.push(boss);
+      this.spawnSparks(sp.x, 1.4, sp.z, 0xff3b00, 20);
+    });
 
     // Dramatic entrance!
-    this.spawnSparks(0, 1.0, 0, 0xff3b00, 26);
     this.triggerScreenShake(0.6, 0.55);
     sfx.playMonsterRoar();
     sfx.setMusicMode('boss');
-    this.showEventBanner('☠️ FINAL 30s — UNDEFEATABLE MONSTER UNLEASHED!', true);
+    const msg =
+      total === 1
+        ? '☠️ FINAL 30s — 1 UNDEFEATABLE MONSTER UNLEASHED!'
+        : `☠️ FINAL 30s — ${total} UNDEFEATABLE MONSTERS UNLEASHED!`;
+    this.showEventBanner(msg, true);
 
     if (this.isOnline && this.isHost) {
-      this.broadcastVfx({ type: 'monster_spawn' });
+      this.broadcastVfx({ type: 'monster_spawn', spawns: spawnList });
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // KILLABLE NORMAL ENEMIES (Appear at 1:00, Count = Players x 3, 5 HP = 5 pellets)
+  // --------------------------------------------------------------------------
+  createMinionEntity(id, x, z) {
+    const rig = createMinionMesh();
+    rig.root.position.set(x, 0, z);
+    this.entityGroup.add(rig.root);
+
+    // Compact 5-segment floating HP bar
+    const hpEl = document.createElement('div');
+    hpEl.className = 'minion-hp-wrap';
+    for (let i = 0; i < MINION_MAX_HP; i++) {
+      const seg = document.createElement('span');
+      seg.className = 'minion-hp-seg';
+      hpEl.appendChild(seg);
+    }
+    this.worldOverlay.appendChild(hpEl);
+
+    return {
+      id,
+      alive: true,
+      hp: MINION_MAX_HP,
+      x,
+      z,
+      targetX: x,
+      targetZ: z,
+      aim: Math.random() * Math.PI * 2,
+      targetAim: 0,
+      vx: 0,
+      vz: 0,
+      knockX: 0,
+      knockZ: 0,
+      flashTimer: 0,
+      walkPhase: id * 0.9,
+      aiPath: [],
+      repathTimer: Math.random() * 0.4,
+      patrolTarget: null,
+      stuckTimer: 0,
+      lastCheckX: x,
+      lastCheckZ: z,
+      rig,
+      hpEl,
+      hpSegs: Array.from(hpEl.children),
+    };
+  }
+
+  updateMinionHpBar(m) {
+    m.hpSegs.forEach((seg, idx) => {
+      seg.classList.toggle('empty', idx >= m.hp);
+    });
+    m.hpEl.classList.toggle('mid', m.hp === 2);
+    m.hpEl.classList.toggle('low', m.hp <= 1);
+  }
+
+  spawnMinionWave(syncedSpawns = null) {
+    if (this.minionWaveSpawned) return;
+    this.minionWaveSpawned = true;
+
+    let spawnList = syncedSpawns;
+    if (!spawnList) {
+      const count = this.players.size * MINION_PER_PLAYER;
+      // Pick distinct walkable corridor tiles spread across the maze, away from players
+      const candidates = [];
+      for (let z = 1; z < MAZE_SIZE - 1; z++) {
+        for (let x = 1; x < MAZE_SIZE - 1; x++) {
+          if (this.maze.grid[z][x] !== 0) continue;
+          const w = tileToWorld(x, z);
+          let nearPlayer = false;
+          for (const p of this.players.values()) {
+            if (Math.hypot(p.x - w.x, p.z - w.z) < 3.8) {
+              nearPlayer = true;
+              break;
+            }
+          }
+          if (!nearPlayer) candidates.push({ x: w.x, z: w.z });
+        }
+      }
+      // Shuffle candidates
+      for (let i = candidates.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+      }
+      spawnList = [];
+      for (let i = 0; i < count; i++) {
+        const c = candidates[i % Math.max(1, candidates.length)] || { x: 0, z: 0 };
+        spawnList.push({ id: i + 1, x: Number(c.x.toFixed(2)), z: Number(c.z.toFixed(2)) });
+      }
+    }
+
+    spawnList.forEach((sp) => {
+      const m = this.createMinionEntity(sp.id, sp.x, sp.z);
+      this.minions.push(m);
+      this.spawnSparks(sp.x, 0.7, sp.z, 0xa855f7, 8);
+    });
+
+    sfx.playChest();
+    this.showEventBanner(`👾 1-MINUTE WAVE — ${spawnList.length} DUNGEON MINIONS SPAWNED!`);
+
+    if (this.isOnline && this.isHost) {
+      this.broadcastVfx({ type: 'minion_wave', spawns: spawnList });
+    }
+  }
+
+  scatterFloorCoins(originX, originZ, count) {
+    const drops = [];
+    for (let i = 0; i < count; i++) {
+      let landX = originX;
+      let landZ = originZ;
+      for (let attempt = 0; attempt < 16; attempt++) {
+        const ang = (i / Math.max(1, count)) * Math.PI * 2 + (Math.random() - 0.5) * 0.9;
+        const dist = 1.25 + Math.random() * 1.55;
+        const tx = originX + Math.cos(ang) * dist;
+        const tz = originZ + Math.sin(ang) * dist;
+        if (!this.pointHitsObstacle(tx, tz, 0.28)) {
+          landX = tx;
+          landZ = tz;
+          break;
+        }
+      }
+      const coinId = this.nextCoinId++;
+      drops.push({ id: coinId, x: Number(landX.toFixed(2)), z: Number(landZ.toFixed(2)) });
+      this.spawnDroppedCoinArc(coinId, originX, originZ, landX, landZ);
+    }
+    return drops;
+  }
+
+  handlePelletHitMinion(minion, pellet) {
+    if (!minion.alive) return;
+    minion.hp -= 1; // 1 pellet = 1 hit (3 hits kills it)
+    minion.flashTimer = 0.2;
+    this.updateMinionHpBar(minion);
+
+    const kLen = Math.hypot(pellet.vx, pellet.vz) || 1;
+    minion.knockX = (pellet.vx / kLen) * 4.5;
+    minion.knockZ = (pellet.vz / kLen) * 4.5;
+
+    this.spawnSparks(pellet.x, 0.75, pellet.z, 0xc084fc, 5);
+
+    if (minion.hp <= 0) {
+      const drops = this.scatterFloorCoins(minion.x, minion.z, MINION_KILL_COINS);
+      this.removeMinionVisuals(minion);
+      sfx.playHitSteal();
+      if (this.isOnline && this.isHost) {
+        this.broadcastVfx({ type: 'minion_kill', id: minion.id, x: minion.x, z: minion.z, drops });
+      }
+    } else {
+      if (this.isOnline && this.isHost) {
+        this.broadcastVfx({ type: 'minion_hit', id: minion.id, hp: minion.hp, x: pellet.x, z: pellet.z });
+      }
+    }
+  }
+
+  removeMinionVisuals(minion) {
+    if (!minion.alive) return;
+    minion.alive = false;
+    this.spawnSparks(minion.x, 0.8, minion.z, 0xfde047, 14);
+    this.spawnSparks(minion.x, 0.8, minion.z, 0xa855f7, 10);
+    this.entityGroup.remove(minion.rig.root);
+    minion.hpEl.remove();
+  }
+
+  handleMinionHitPlayer(minion, victim) {
+    const now = performance.now() / 1000;
+    if (now < victim.minionImmunityUntil || now < victim.bossImmunityUntil) return;
+    victim.minionImmunityUntil = now + MINION_HIT_IMMUNITY;
+    victim.flashTimer = 0.32;
+
+    const dx = victim.x - minion.x;
+    const dz = victim.z - minion.z;
+    const len = Math.hypot(dx, dz) || 1;
+    victim.knockX = (dx / len) * MINION_KNOCKBACK;
+    victim.knockZ = (dz / len) * MINION_KNOCKBACK;
+
+    // Drop 5% of the player's coins onto nearby walkable floor tiles!
+    const dropCount = victim.coins > 0 ? Math.max(1, Math.round(victim.coins * MINION_COIN_DROP_RATIO)) : 0;
+    let drops = [];
+    if (dropCount > 0) {
+      victim.coins -= dropCount;
+      drops = this.scatterFloorCoins(victim.x, victim.z, dropCount);
+    }
+
+    this.applyMinionHitVisuals(victim, dropCount);
+
+    // Pivot minion to roam away slightly after striking so it doesn't camp
+    const myT = worldToTile(minion.x, minion.z);
+    minion.aiPath = [];
+    minion.patrolTarget = this.pickRandomWalkableTile(myT);
+    minion.repathTimer = 0;
+
+    if (this.isOnline && this.isHost) {
+      this.broadcastVfx({ type: 'minion_slam', victimId: victim.id, dropCount, drops });
+    }
+  }
+
+  applyMinionHitVisuals(victim, dropCount) {
+    victim.flashTimer = 0.32;
+    this.spawnSparks(victim.x, 0.75, victim.z, 0xf97316, 10);
+    sfx.playHitSteal();
+    if (victim.id === this.localId) {
+      this.triggerScreenShake(0.26, 0.2);
+    }
+    if (dropCount > 0) {
+      this.spawnFloatingText(victim.x, 1.65, victim.z, `-${dropCount}`, 'loss');
+    }
+  }
+
+  updateMinions(dt) {
+    if (this.minions.length === 0) return;
+    const nowSec = performance.now() / 1000;
+
+    for (let i = this.minions.length - 1; i >= 0; i--) {
+      const m = this.minions[i];
+      if (!m.alive) {
+        this.minions.splice(i, 1);
+        continue;
+      }
+      m.flashTimer = Math.max(0, m.flashTimer - dt);
+
+      if (this.isHost) {
+        m.repathTimer -= dt;
+        m.stuckTimer += dt;
+
+        // Find nearest non-immune player within MINION_DETECT_RANGE
+        let targetPlayer = null;
+        let nearestDist = MINION_DETECT_RANGE;
+        for (const p of this.players.values()) {
+          if (nowSec < p.minionImmunityUntil) continue;
+          const d = Math.hypot(p.x - m.x, p.z - m.z);
+          if (d < nearestDist) {
+            nearestDist = d;
+            targetPlayer = p;
+          }
+        }
+
+        const myT = worldToTile(m.x, m.z);
+
+        // Stuck-watchdog
+        if (m.stuckTimer >= 0.5) {
+          const md = Math.hypot(m.x - m.lastCheckX, m.z - m.lastCheckZ);
+          m.lastCheckX = m.x;
+          m.lastCheckZ = m.z;
+          m.stuckTimer = 0;
+          if (md < 0.25) {
+            const tc = tileToWorld(myT.tx, myT.tz);
+            m.x = lerp(m.x, tc.x, 0.5);
+            m.z = lerp(m.z, tc.z, 0.5);
+            m.aiPath = [];
+            m.patrolTarget = this.pickRandomWalkableTile(myT);
+            m.repathTimer = 0;
+          }
+        }
+
+        if (m.repathTimer <= 0 || m.aiPath.length === 0) {
+          if (targetPlayer) {
+            m.repathTimer = 0.4;
+            m.patrolTarget = null;
+            const pt = worldToTile(targetPlayer.x, targetPlayer.z);
+            m.aiPath = this.bfsPath(myT.tx, myT.tz, pt.tx, pt.tz);
+          } else {
+            m.repathTimer = 0.8;
+            if (!m.patrolTarget || (myT.tx === m.patrolTarget.tx && myT.tz === m.patrolTarget.tz) || m.aiPath.length === 0) {
+              m.patrolTarget = this.pickRandomWalkableTile(myT);
+            }
+            m.aiPath = this.bfsPath(myT.tx, myT.tz, m.patrolTarget.tx, m.patrolTarget.tz);
+          }
+        }
+
+        while (m.aiPath.length > 0) {
+          const w = tileToWorld(m.aiPath[0].tx, m.aiPath[0].tz);
+          if (Math.hypot(w.x - m.x, w.z - m.z) < 0.45) {
+            m.aiPath.shift();
+          } else {
+            break;
+          }
+        }
+
+        let mx = 0;
+        let mz = 0;
+        if (
+          targetPlayer &&
+          nearestDist < 3.2 &&
+          this.hasWideWallClearance(m.x, m.z, targetPlayer.x, targetPlayer.z, MINION_RADIUS)
+        ) {
+          const dx = targetPlayer.x - m.x;
+          const dz = targetPlayer.z - m.z;
+          const len = Math.hypot(dx, dz) || 1;
+          mx = dx / len;
+          mz = dz / len;
+        } else if (m.aiPath.length > 0) {
+          const w = tileToWorld(m.aiPath[0].tx, m.aiPath[0].tz);
+          const dx = w.x - m.x;
+          const dz = w.z - m.z;
+          const d = Math.hypot(dx, dz) || 1;
+          mx = dx / d;
+          mz = dz / d;
+        }
+
+        // Mild minion-to-minion separation
+        for (const other of this.minions) {
+          if (other === m || !other.alive) continue;
+          const sdx = m.x - other.x;
+          const sdz = m.z - other.z;
+          const sd = Math.hypot(sdx, sdz);
+          if (sd > 0.001 && sd < 0.95) {
+            mx += (sdx / sd) * (0.95 - sd) * 0.9;
+            mz += (sdz / sd) * (0.95 - sd) * 0.9;
+          }
+        }
+        const ml = Math.hypot(mx, mz);
+        if (ml > 1) {
+          mx /= ml;
+          mz /= ml;
+        }
+
+        const spd = targetPlayer ? MINION_SPEED : MINION_SPEED * 0.85;
+        const dx = (mx * spd + m.knockX) * dt;
+        const dz = (mz * spd + m.knockZ) * dt;
+        m.knockX *= Math.exp(-10 * dt);
+        m.knockZ *= Math.exp(-10 * dt);
+
+        const prevX = m.x;
+        const prevZ = m.z;
+        const moved = this.moveWithCollision(m.x, m.z, dx, dz, MINION_RADIUS, true);
+        m.x = moved.x;
+        m.z = moved.z;
+        m.vx = (m.x - prevX) / Math.max(dt, 0.001);
+        m.vz = (m.z - prevZ) / Math.max(dt, 0.001);
+
+        if (Math.hypot(mx, mz) > 0.1) {
+          m.aim = lerpAngle(m.aim, Math.atan2(mx, mz), Math.min(1, dt * 11));
+        }
+
+        // Check contact with players
+        for (const p of this.players.values()) {
+          if (Math.hypot(p.x - m.x, p.z - m.z) < PLAYER_RADIUS + MINION_RADIUS) {
+            this.handleMinionHitPlayer(m, p);
+          }
+        }
+      } else {
+        const prevX = m.x;
+        const prevZ = m.z;
+        m.x = lerp(m.x, m.targetX, Math.min(1, dt * 12));
+        m.z = lerp(m.z, m.targetZ, Math.min(1, dt * 12));
+        m.vx = (m.x - prevX) / Math.max(dt, 0.001);
+        m.vz = (m.z - prevZ) / Math.max(dt, 0.001);
+        m.aim = lerpAngle(m.aim, m.targetAim, Math.min(1, dt * 12));
+      }
+
+      // Animate Minion Rig
+      const vSpd = Math.hypot(m.vx, m.vz);
+      m.rig.root.position.set(m.x, 0, m.z);
+      m.rig.body.rotation.y = m.aim;
+      m.walkPhase += dt * Math.max(2.0, vSpd * 2.8);
+      const step = vSpd > 0.25 ? Math.sin(m.walkPhase) : 0;
+      m.rig.leftLeg.position.z = step * 0.14;
+      m.rig.rightLeg.position.z = -step * 0.14;
+      m.rig.body.position.y = Math.abs(step) * 0.07;
+
+      // Hit flash
+      const fAmt = m.flashTimer > 0 ? 0.9 : 0;
+      m.rig.flashMats.forEach((mat) => {
+        mat.emissive.setHex(0xffffff);
+        mat.emissiveIntensity = fAmt;
+      });
     }
   }
 
@@ -2710,14 +3268,14 @@ class MazeCombatGame {
     return true;
   }
 
-  handlePelletHitBoss(pellet) {
-    if (!this.boss?.active) return;
-    this.boss.slowTimer = BOSS_SLOW_DURATION;
+  handlePelletHitBoss(boss, pellet) {
+    if (!boss?.active) return;
+    boss.slowTimer = BOSS_SLOW_DURATION;
     this.spawnSparks(pellet.x, 0.9, pellet.z, 0x93c5fd, 6);
     sfx.playArmorClang();
 
     if (this.isOnline && this.isHost) {
-      this.broadcastVfx({ type: 'monster_slow', x: pellet.x, z: pellet.z });
+      this.broadcastVfx({ type: 'monster_slow', bossId: boss.id, x: pellet.x, z: pellet.z });
     }
   }
 
@@ -2738,16 +3296,16 @@ class MazeCombatGame {
     });
   }
 
-  handleBossSlamPlayer(victim) {
+  handleBossSlamPlayer(boss, victim) {
     const now = performance.now() / 1000;
     if (now < victim.bossImmunityUntil) return;
     victim.bossImmunityUntil = now + BOSS_HIT_IMMUNITY;
     victim.flashTimer = 0.4;
-    this.boss.slamAnim = 1.0;
+    boss.slamAnim = 1.0;
 
     // Strong knockback away from the boss
-    const dx = victim.x - this.boss.x;
-    const dz = victim.z - this.boss.z;
+    const dx = victim.x - boss.x;
+    const dz = victim.z - boss.z;
     const len = Math.hypot(dx, dz) || 1;
     victim.knockX = (dx / len) * BOSS_KNOCKBACK;
     victim.knockZ = (dz / len) * BOSS_KNOCKBACK;
@@ -2779,19 +3337,18 @@ class MazeCombatGame {
       }
     }
 
-    this.applyBossSlamVisuals(victim, dropCount);
+    this.applyBossSlamVisuals(boss, victim, dropCount);
 
     // Immediately break target lock & pick a fresh distant patrol tile if no other prey nearby
-    if (this.boss) {
-      const myT = worldToTile(this.boss.x, this.boss.z);
-      this.boss.aiPath = [];
-      this.boss.patrolTarget = this.pickRandomWalkableTile(myT);
-      this.boss.repathTimer = 0;
-    }
+    const myT = worldToTile(boss.x, boss.z);
+    boss.aiPath = [];
+    boss.patrolTarget = this.pickRandomWalkableTile(myT);
+    boss.repathTimer = 0;
 
     if (this.isOnline && this.isHost) {
       this.broadcastVfx({
         type: 'monster_slam',
+        bossId: boss.id,
         victimId: victim.id,
         dropCount,
         drops,
@@ -2799,9 +3356,9 @@ class MazeCombatGame {
     }
   }
 
-  applyBossSlamVisuals(victim, dropCount) {
+  applyBossSlamVisuals(boss, victim, dropCount) {
     victim.flashTimer = 0.4;
-    if (this.boss) this.boss.slamAnim = 1.0;
+    if (boss) boss.slamAnim = 1.0;
     this.spawnSparks(victim.x, 0.85, victim.z, 0xff3b00, 14);
     sfx.playMonsterSlam();
     if (victim.id === this.localId) {
@@ -2812,168 +3369,189 @@ class MazeCombatGame {
     }
   }
 
-  updateBossMonster(dt) {
-    if (!this.boss?.active) return;
-    const b = this.boss;
-    b.slowTimer = Math.max(0, b.slowTimer - dt);
-    b.slamAnim = Math.max(0, b.slamAnim - dt * 3.2);
-
+  updateBossMonsters(dt) {
+    if (this.bosses.length === 0) return;
     const nowSec = performance.now() / 1000;
+    const claimedTargets = new Set();
 
-    if (this.isHost) {
-      b.repathTimer -= dt;
-      b.stuckTimer += dt;
+    for (const b of this.bosses) {
+      if (!b.active) continue;
+      b.slowTimer = Math.max(0, b.slowTimer - dt);
+      b.slamAnim = Math.max(0, b.slamAnim - dt * 3.2);
 
-      // Find nearest NON-IMMUNE nearby character within BOSS_DETECT_RANGE
-      // (After slamming someone, Boss immediately switches to hunt other players or roam!)
-      let targetPlayer = null;
-      let nearestDist = BOSS_DETECT_RANGE;
-      for (const p of this.players.values()) {
-        if (nowSec < p.bossImmunityUntil) continue;
-        const d = Math.hypot(p.x - b.x, p.z - b.z);
-        if (d < nearestDist) {
-          nearestDist = d;
-          targetPlayer = p;
-        }
-      }
-      b.chasing = Boolean(targetPlayer);
+      if (this.isHost) {
+        b.repathTimer -= dt;
+        b.stuckTimer += dt;
 
-      const myT = worldToTile(b.x, b.z);
-
-      // Stuck-detector watchdog: if Boss barely moved over 0.4s, center it cleanly & repath!
-      if (b.stuckTimer >= 0.4) {
-        const movedDist = Math.hypot(b.x - b.lastCheckX, b.z - b.lastCheckZ);
-        b.lastCheckX = b.x;
-        b.lastCheckZ = b.z;
-        b.stuckTimer = 0;
-        if (movedDist < 0.28 && b.slowTimer <= 0) {
-          const tileCenter = tileToWorld(myT.tx, myT.tz);
-          b.x = lerp(b.x, tileCenter.x, 0.55);
-          b.z = lerp(b.z, tileCenter.z, 0.55);
-          b.aiPath = [];
-          b.patrolTarget = this.pickRandomWalkableTile(myT);
-          b.repathTimer = 0;
-        }
-      }
-
-      if (b.repathTimer <= 0 || b.aiPath.length === 0) {
-        if (targetPlayer) {
-          // Actively chase nearby character with rapid repathing
-          b.repathTimer = 0.25;
-          b.patrolTarget = null;
-          const pt = worldToTile(targetPlayer.x, targetPlayer.z);
-          b.aiPath = this.bfsPath(myT.tx, myT.tz, pt.tx, pt.tz);
-        } else {
-          // No nearby character -> actively roam across distant corridors of the maze
-          b.repathTimer = 0.55;
-          if (
-            !b.patrolTarget ||
-            (myT.tx === b.patrolTarget.tx && myT.tz === b.patrolTarget.tz) ||
-            b.aiPath.length === 0
-          ) {
-            b.patrolTarget = this.pickRandomWalkableTile(myT);
+        // Find nearest NON-IMMUNE nearby character within BOSS_DETECT_RANGE
+        // (Add a spread preference penalty if another Boss is already chasing that player)
+        let targetPlayer = null;
+        let bestScore = BOSS_DETECT_RANGE;
+        let nearestDist = Infinity;
+        for (const p of this.players.values()) {
+          if (nowSec < p.bossImmunityUntil) continue;
+          const d = Math.hypot(p.x - b.x, p.z - b.z);
+          if (d >= BOSS_DETECT_RANGE) continue;
+          const score = d + (claimedTargets.has(p.id) ? 6.0 : 0);
+          if (score < bestScore) {
+            bestScore = score;
+            nearestDist = d;
+            targetPlayer = p;
           }
+        }
+        if (targetPlayer) claimedTargets.add(targetPlayer.id);
+        b.chasing = Boolean(targetPlayer);
+
+        const myT = worldToTile(b.x, b.z);
+
+        // Stuck-detector watchdog: if Boss barely moved over 0.4s, center it cleanly & repath!
+        if (b.stuckTimer >= 0.4) {
+          const movedDist = Math.hypot(b.x - b.lastCheckX, b.z - b.lastCheckZ);
+          b.lastCheckX = b.x;
+          b.lastCheckZ = b.z;
+          b.stuckTimer = 0;
+          if (movedDist < 0.28 && b.slowTimer <= 0) {
+            const tileCenter = tileToWorld(myT.tx, myT.tz);
+            b.x = lerp(b.x, tileCenter.x, 0.55);
+            b.z = lerp(b.z, tileCenter.z, 0.55);
+            b.aiPath = [];
+            b.patrolTarget = this.pickRandomWalkableTile(myT);
+            b.repathTimer = 0;
+          }
+        }
+
+        if (b.repathTimer <= 0 || b.aiPath.length === 0) {
+          if (targetPlayer) {
+            b.repathTimer = 0.25;
+            b.patrolTarget = null;
+            const pt = worldToTile(targetPlayer.x, targetPlayer.z);
+            b.aiPath = this.bfsPath(myT.tx, myT.tz, pt.tx, pt.tz);
+          } else {
+            b.repathTimer = 0.55;
+            if (
+              !b.patrolTarget ||
+              (myT.tx === b.patrolTarget.tx && myT.tz === b.patrolTarget.tz) ||
+              b.aiPath.length === 0
+            ) {
+              b.patrolTarget = this.pickRandomWalkableTile(myT);
+            }
+            b.aiPath = this.bfsPath(myT.tx, myT.tz, b.patrolTarget.tx, b.patrolTarget.tz);
+          }
+        }
+
+        // Advance past any already-reached BFS waypoints with zero pause
+        while (b.aiPath.length > 0) {
+          const w = tileToWorld(b.aiPath[0].tx, b.aiPath[0].tz);
+          if (Math.hypot(w.x - b.x, w.z - b.z) < 0.48) {
+            b.aiPath.shift();
+          } else {
+            break;
+          }
+        }
+
+        // Compute movement vector
+        let mx = 0;
+        let mz = 0;
+        if (
+          targetPlayer &&
+          nearestDist < 3.6 &&
+          this.hasWideWallClearance(b.x, b.z, targetPlayer.x, targetPlayer.z, BOSS_WALL_RADIUS)
+        ) {
+          const dx = targetPlayer.x - b.x;
+          const dz = targetPlayer.z - b.z;
+          const len = Math.hypot(dx, dz) || 1;
+          mx = dx / len;
+          mz = dz / len;
+        } else if (b.aiPath.length > 0) {
+          const w = tileToWorld(b.aiPath[0].tx, b.aiPath[0].tz);
+          const dx = w.x - b.x;
+          const dz = w.z - b.z;
+          const d = Math.hypot(dx, dz) || 1;
+          mx = dx / d;
+          mz = dz / d;
+        } else if (targetPlayer) {
+          const dx = targetPlayer.x - b.x;
+          const dz = targetPlayer.z - b.z;
+          const len = Math.hypot(dx, dz) || 1;
+          mx = dx / len;
+          mz = dz / len;
+        } else {
+          b.patrolTarget = this.pickRandomWalkableTile(myT);
           b.aiPath = this.bfsPath(myT.tx, myT.tz, b.patrolTarget.tx, b.patrolTarget.tz);
         }
-      }
 
-      // Advance past any already-reached BFS waypoints with zero pause
-      while (b.aiPath.length > 0) {
-        const w = tileToWorld(b.aiPath[0].tx, b.aiPath[0].tz);
-        if (Math.hypot(w.x - b.x, w.z - b.z) < 0.48) {
-          b.aiPath.shift();
-        } else {
-          break;
+        // Gentle Boss-to-Boss separation so multiple bosses never overlap into one mesh
+        for (const other of this.bosses) {
+          if (other === b || !other.active) continue;
+          const sdx = b.x - other.x;
+          const sdz = b.z - other.z;
+          const sd = Math.hypot(sdx, sdz);
+          if (sd > 0.001 && sd < 1.55) {
+            const push = (1.55 - sd) * 0.85;
+            mx += (sdx / sd) * push;
+            mz += (sdz / sd) * push;
+          }
         }
-      }
+        const mLen = Math.hypot(mx, mz);
+        if (mLen > 1) {
+          mx /= mLen;
+          mz /= mLen;
+        }
 
-      // Compute movement vector (only direct-beeline if full wide corridor clearance exists)
-      let mx = 0;
-      let mz = 0;
-      if (
-        targetPlayer &&
-        nearestDist < 3.6 &&
-        this.hasWideWallClearance(b.x, b.z, targetPlayer.x, targetPlayer.z, BOSS_WALL_RADIUS)
-      ) {
-        const dx = targetPlayer.x - b.x;
-        const dz = targetPlayer.z - b.z;
-        const len = Math.hypot(dx, dz) || 1;
-        mx = dx / len;
-        mz = dz / len;
-      } else if (b.aiPath.length > 0) {
-        const w = tileToWorld(b.aiPath[0].tx, b.aiPath[0].tz);
-        const dx = w.x - b.x;
-        const dz = w.z - b.z;
-        const d = Math.hypot(dx, dz) || 1;
-        mx = dx / d;
-        mz = dz / d;
-      } else if (targetPlayer) {
-        // Same tile as target player -> charge straight in!
-        const dx = targetPlayer.x - b.x;
-        const dz = targetPlayer.z - b.z;
-        const len = Math.hypot(dx, dz) || 1;
-        mx = dx / len;
-        mz = dz / len;
+        const speedMult = b.slowTimer > 0 ? BOSS_SLOW_MULT : targetPlayer ? 1.0 : 0.92;
+        const moveSpd = BOSS_BASE_SPEED * speedMult;
+        const prevX = b.x;
+        const prevZ = b.z;
+        const moved = this.moveWithCollision(b.x, b.z, mx * moveSpd * dt, mz * moveSpd * dt, BOSS_WALL_RADIUS, true);
+        b.x = moved.x;
+        b.z = moved.z;
+        b.vx = (b.x - prevX) / Math.max(dt, 0.001);
+        b.vz = (b.z - prevZ) / Math.max(dt, 0.001);
+
+        if (Math.hypot(mx, mz) > 0.1) {
+          b.aim = lerpAngle(b.aim, Math.atan2(mx, mz), Math.min(1, dt * 12));
+        }
+
+        // Check slam contact against all players
+        for (const p of this.players.values()) {
+          if (Math.hypot(p.x - b.x, p.z - b.z) < PLAYER_RADIUS + BOSS_RADIUS) {
+            this.handleBossSlamPlayer(b, p);
+          }
+        }
       } else {
-        // Immediately pick a new patrol tile so Boss never idles
-        b.patrolTarget = this.pickRandomWalkableTile(myT);
-        b.aiPath = this.bfsPath(myT.tx, myT.tz, b.patrolTarget.tx, b.patrolTarget.tz);
+        // Client smooth interpolation of Boss Monster
+        const prevX = b.x;
+        const prevZ = b.z;
+        b.x = lerp(b.x, b.targetX, Math.min(1, dt * 12));
+        b.z = lerp(b.z, b.targetZ, Math.min(1, dt * 12));
+        b.vx = (b.x - prevX) / Math.max(dt, 0.001);
+        b.vz = (b.z - prevZ) / Math.max(dt, 0.001);
+        b.aim = lerpAngle(b.aim, b.targetAim, Math.min(1, dt * 12));
       }
 
-      const speedMult = b.slowTimer > 0 ? BOSS_SLOW_MULT : targetPlayer ? 1.0 : 0.92;
-      const moveSpd = BOSS_BASE_SPEED * speedMult;
-      const prevX = b.x;
-      const prevZ = b.z;
-      // Sleek wall radius & tramples past wooden cover crates so it NEVER wedges in hallways!
-      const moved = this.moveWithCollision(b.x, b.z, mx * moveSpd * dt, mz * moveSpd * dt, BOSS_WALL_RADIUS, true);
-      b.x = moved.x;
-      b.z = moved.z;
-      b.vx = (b.x - prevX) / Math.max(dt, 0.001);
-      b.vz = (b.z - prevZ) / Math.max(dt, 0.001);
+      // Animate Procedural 3D Boss Monster
+      const spd = Math.hypot(b.vx, b.vz);
+      b.rig.root.position.set(b.x, 0, b.z);
+      b.rig.body.rotation.y = b.aim;
+      b.rig.body.rotation.x = lerp(b.rig.body.rotation.x, b.chasing ? 0.14 : 0.04, Math.min(1, dt * 8));
+      b.walkPhase += dt * Math.max(2.2, spd * 2.3);
 
-      if (Math.hypot(mx, mz) > 0.1) {
-        b.aim = lerpAngle(b.aim, Math.atan2(mx, mz), Math.min(1, dt * 12));
-      }
+      const stomp = spd > 0.25 ? Math.sin(b.walkPhase) : 0;
+      b.rig.leftLeg.position.z = stomp * 0.22;
+      b.rig.rightLeg.position.z = -stomp * 0.22;
+      b.rig.body.position.y = Math.abs(stomp) * 0.11;
 
-      // Check slam contact against all players
-      for (const p of this.players.values()) {
-        if (Math.hypot(p.x - b.x, p.z - b.z) < PLAYER_RADIUS + BOSS_RADIUS) {
-          this.handleBossSlamPlayer(p);
-        }
-      }
-    } else {
-      // Client smooth interpolation of Boss Monster
-      const prevX = b.x;
-      const prevZ = b.z;
-      b.x = lerp(b.x, b.targetX, Math.min(1, dt * 12));
-      b.z = lerp(b.z, b.targetZ, Math.min(1, dt * 12));
-      b.vx = (b.x - prevX) / Math.max(dt, 0.001);
-      b.vz = (b.z - prevZ) / Math.max(dt, 0.001);
-      b.aim = lerpAngle(b.aim, b.targetAim, Math.min(1, dt * 12));
+      const slamSwing = Math.sin(b.slamAnim * Math.PI) * 1.25;
+      b.rig.leftArm.rotation.x = -stomp * 0.55 - slamSwing;
+      b.rig.rightArm.rotation.x = stomp * 0.55 - slamSwing;
+
+      // Blue-white frost/stagger flash when slowed by shotgun fire
+      const isSlowed = b.slowTimer > 0;
+      b.rig.flashMats.forEach((m) => {
+        m.emissive.setHex(isSlowed ? 0x60a5fa : 0x000000);
+        m.emissiveIntensity = isSlowed ? 0.55 : 0;
+      });
     }
-
-    // Animate Procedural 3D Boss Monster
-    const spd = Math.hypot(b.vx, b.vz);
-    b.rig.root.position.set(b.x, 0, b.z);
-    b.rig.body.rotation.y = b.aim;
-    b.rig.body.rotation.x = lerp(b.rig.body.rotation.x, b.chasing ? 0.14 : 0.04, Math.min(1, dt * 8));
-    b.walkPhase += dt * Math.max(2.2, spd * 2.3);
-
-    const stomp = spd > 0.25 ? Math.sin(b.walkPhase) : 0;
-    b.rig.leftLeg.position.z = stomp * 0.22;
-    b.rig.rightLeg.position.z = -stomp * 0.22;
-    b.rig.body.position.y = Math.abs(stomp) * 0.11;
-
-    const slamSwing = Math.sin(b.slamAnim * Math.PI) * 1.25;
-    b.rig.leftArm.rotation.x = -stomp * 0.55 - slamSwing;
-    b.rig.rightArm.rotation.x = stomp * 0.55 - slamSwing;
-
-    // Blue-white frost/stagger flash when slowed by shotgun fire
-    const isSlowed = b.slowTimer > 0;
-    b.rig.flashMats.forEach((m) => {
-      m.emissive.setHex(isSlowed ? 0x60a5fa : 0x000000);
-      m.emissiveIntensity = isSlowed ? 0.55 : 0;
-    });
   }
 
   // --------------------------------------------------------------------------
@@ -3417,12 +3995,21 @@ class MazeCombatGame {
     let mx = 0;
     let mz = 0;
 
-    // Evasive instinct when the undefeatable Boss Monster is right next to a bot
-    const bossDist = this.boss?.active ? Math.hypot(this.boss.x - bot.x, this.boss.z - bot.z) : Infinity;
-    const bossThreat = this.boss?.active && bossDist < 4.6 && this.hasLineOfSight(bot.x, bot.z, this.boss.x, this.boss.z);
+    // Evasive instinct when any undefeatable Boss Monster is right next to a bot
+    let nearestBoss = null;
+    let bossDist = Infinity;
+    for (const b of this.bosses) {
+      if (!b.active) continue;
+      const d = Math.hypot(b.x - bot.x, b.z - bot.z);
+      if (d < bossDist) {
+        bossDist = d;
+        nearestBoss = b;
+      }
+    }
+    const bossThreat = nearestBoss && bossDist < 4.6 && this.hasLineOfSight(bot.x, bot.z, nearestBoss.x, nearestBoss.z);
 
     if (bossThreat) {
-      // Pick the open walkable neighbor tile that moves furthest from the Boss (never pin into a corner!)
+      // Pick the open walkable neighbor tile that moves furthest from the nearest Boss (never pin into a corner!)
       const myT = worldToTile(bot.x, bot.z);
       const card = [[0, -1], [1, 0], [0, 1], [-1, 0]];
       let bestTile = null;
@@ -3432,7 +4019,7 @@ class MazeCombatGame {
         const nz = myT.tz + dz;
         if (this.isSolidTile(nx, nz)) continue;
         const w = tileToWorld(nx, nz);
-        const d = Math.hypot(w.x - this.boss.x, w.z - this.boss.z);
+        const d = Math.hypot(w.x - nearestBoss.x, w.z - nearestBoss.z);
         if (d > bestDist) {
           bestDist = d;
           bestTile = w;
@@ -3483,9 +4070,21 @@ class MazeCombatGame {
     let aim = bot.aim;
     let wantFire = false;
 
+    // Also check if a killable Normal Enemy is right in front of the bot
+    let nearestMinion = null;
+    let nearestMinionDist = PELLET_RANGE * 0.85;
+    for (const m of this.minions) {
+      if (!m.alive) continue;
+      const d = Math.hypot(m.x - bot.x, m.z - bot.z);
+      if (d < nearestMinionDist && this.hasLineOfSight(bot.x, bot.z, m.x, m.z)) {
+        nearestMinionDist = d;
+        nearestMinion = m;
+      }
+    }
+
     if (bossThreat && bossDist < PELLET_RANGE * 0.85 && bot.cooldown <= 0) {
-      // Shoot the monster to slow it down while escaping!
-      const targetAim = Math.atan2(this.boss.x - bot.x, this.boss.z - bot.z);
+      // Shoot the nearest monster to slow it down while escaping!
+      const targetAim = Math.atan2(nearestBoss.x - bot.x, nearestBoss.z - bot.z);
       aim = lerpAngle(bot.aim, targetAim, Math.min(1, dt * 14));
       const angleErr = Math.abs(((targetAim - aim + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
       if (angleErr < 0.35) wantFire = true;
@@ -3496,6 +4095,11 @@ class MazeCombatGame {
       if (angleErr < 0.28 && bot.cooldown <= 0 && (nearestEnemy.coins > 0 || nearestDist < 4.5)) {
         wantFire = true;
       }
+    } else if (nearestMinion && bot.cooldown <= 0) {
+      const targetAim = Math.atan2(nearestMinion.x - bot.x, nearestMinion.z - bot.z);
+      aim = lerpAngle(bot.aim, targetAim, Math.min(1, dt * 12));
+      const angleErr = Math.abs(((targetAim - aim + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+      if (angleErr < 0.32) wantFire = true;
     } else if (Math.hypot(mx, mz) > 0.1) {
       aim = lerpAngle(bot.aim, Math.atan2(mx, mz), Math.min(1, dt * 9));
     }
@@ -3571,14 +4175,24 @@ class MazeCombatGame {
         t: Number(this.timeLeft.toFixed(2)),
         players,
         chest: Boolean(this.bonusChest?.active),
-        boss: this.boss?.active
-          ? {
-              x: Number(this.boss.x.toFixed(2)),
-              z: Number(this.boss.z.toFixed(2)),
-              aim: Number(this.boss.aim.toFixed(2)),
-              slow: this.boss.slowTimer > 0,
-            }
-          : null,
+        bosses: this.bosses
+          .filter((b) => b.active)
+          .map((b) => ({
+            id: b.id,
+            x: Number(b.x.toFixed(2)),
+            z: Number(b.z.toFixed(2)),
+            aim: Number(b.aim.toFixed(2)),
+            slow: b.slowTimer > 0,
+          })),
+        minions: this.minions
+          .filter((m) => m.alive)
+          .map((m) => ({
+            id: m.id,
+            x: Number(m.x.toFixed(2)),
+            z: Number(m.z.toFixed(2)),
+            aim: Number(m.aim.toFixed(2)),
+            hp: m.hp,
+          })),
       },
     });
   }
@@ -3593,12 +4207,39 @@ class MazeCombatGame {
       this.bonusChest.active = false;
     }
 
-    if (snap.boss) {
-      if (!this.boss?.active) this.spawnBossMonster();
-      this.boss.targetX = snap.boss.x;
-      this.boss.targetZ = snap.boss.z;
-      this.boss.targetAim = snap.boss.aim;
-      this.boss.slowTimer = snap.boss.slow ? 0.25 : 0;
+    if (Array.isArray(snap.bosses) && snap.bosses.length > 0) {
+      if (this.bosses.length === 0) {
+        this.spawnBossMonsters(snap.bosses.map((sb) => ({ id: sb.id, x: sb.x, z: sb.z })));
+      }
+      snap.bosses.forEach((sb) => {
+        const boss = this.bosses.find((b) => b.id === sb.id);
+        if (!boss) return;
+        boss.targetX = sb.x;
+        boss.targetZ = sb.z;
+        boss.targetAim = sb.aim;
+        boss.slowTimer = sb.slow ? 0.25 : 0;
+      });
+    }
+
+    if (Array.isArray(snap.minions)) {
+      if (!this.minionWaveSpawned && snap.minions.length > 0) {
+        this.spawnMinionWave(snap.minions.map((sm) => ({ id: sm.id, x: sm.x, z: sm.z })));
+      }
+      const aliveIds = new Set(snap.minions.map((sm) => sm.id));
+      this.minions.forEach((m) => {
+        if (m.alive && !aliveIds.has(m.id)) this.removeMinionVisuals(m);
+      });
+      snap.minions.forEach((sm) => {
+        const m = this.minions.find((x) => x.id === sm.id);
+        if (!m || !m.alive) return;
+        m.targetX = sm.x;
+        m.targetZ = sm.z;
+        m.targetAim = sm.aim;
+        if (m.hp !== sm.hp) {
+          m.hp = sm.hp;
+          this.updateMinionHpBar(m);
+        }
+      });
     }
 
     snap.players.forEach((sp) => {
@@ -3659,15 +4300,42 @@ class MazeCombatGame {
         this.showEventBanner(`🏆 ${p.name} CLAIMED THE BONUS CHEST (+${CHEST_BONUS_COINS})!`);
       }
     } else if (ev.type === 'monster_spawn') {
-      this.spawnBossMonster();
+      this.spawnBossMonsters(ev.spawns || null);
     } else if (ev.type === 'monster_slow') {
-      if (this.boss?.active) this.boss.slowTimer = BOSS_SLOW_DURATION;
+      const boss = this.bosses.find((b) => b.id === ev.bossId) || this.bosses[0];
+      if (boss?.active) boss.slowTimer = BOSS_SLOW_DURATION;
       this.spawnSparks(ev.x, 0.9, ev.z, 0x93c5fd, 6);
       sfx.playArmorClang();
     } else if (ev.type === 'monster_slam') {
+      const boss = this.bosses.find((b) => b.id === ev.bossId) || this.bosses[0];
       const victim = this.players.get(ev.victimId);
       if (victim) {
-        this.applyBossSlamVisuals(victim, ev.dropCount);
+        this.applyBossSlamVisuals(boss, victim, ev.dropCount);
+        (ev.drops || []).forEach((d) => {
+          this.spawnDroppedCoinArc(d.id, victim.x, victim.z, d.x, d.z);
+        });
+      }
+    } else if (ev.type === 'minion_wave') {
+      this.spawnMinionWave(ev.spawns || null);
+    } else if (ev.type === 'minion_hit') {
+      const m = this.minions.find((x) => x.id === ev.id);
+      if (m && m.alive) {
+        m.hp = ev.hp;
+        m.flashTimer = 0.2;
+        this.updateMinionHpBar(m);
+      }
+      this.spawnSparks(ev.x, 0.75, ev.z, 0xc084fc, 5);
+    } else if (ev.type === 'minion_kill') {
+      const m = this.minions.find((x) => x.id === ev.id);
+      if (m) this.removeMinionVisuals(m);
+      sfx.playHitSteal();
+      (ev.drops || []).forEach((d) => {
+        this.spawnDroppedCoinArc(d.id, ev.x, ev.z, d.x, d.z);
+      });
+    } else if (ev.type === 'minion_slam') {
+      const victim = this.players.get(ev.victimId);
+      if (victim) {
+        this.applyMinionHitVisuals(victim, ev.dropCount);
         (ev.drops || []).forEach((d) => {
           this.spawnDroppedCoinArc(d.id, victim.x, victim.z, d.x, d.z);
         });
@@ -3696,8 +4364,12 @@ class MazeCombatGame {
       sfx.playTick();
     }
 
+    if (this.isHost && !this.minionWaveSpawned && this.timeLeft <= MINION_SPAWN_TIME && this.timeLeft > 0) {
+      this.spawnMinionWave();
+    }
+
     if (this.isHost && !this.bossSpawned && this.timeLeft <= BOSS_SPAWN_TIME && this.timeLeft > 0) {
-      this.spawnBossMonster();
+      this.spawnBossMonsters();
     }
 
     if (this.isHost && this.timeLeft <= 0) {
@@ -3897,8 +4569,9 @@ class MazeCombatGame {
       });
     }
 
-    // 2. Host Coin Respawn, Boss Monster & Bonus Chest Timer
-    this.updateBossMonster(dt);
+    // 2. Host Coin Respawn, Normal Minions, Boss Monsters & Bonus Chest Timer
+    this.updateMinions(dt);
+    this.updateBossMonsters(dt);
 
     if (this.isHost) {
       if (this.coins.size < MIN_COINS_THRESHOLD) {
@@ -3943,15 +4616,35 @@ class MazeCombatGame {
         remove = true;
       }
 
-      // Pellet hit against Undefeatable Boss Monster -> slows monster down slightly!
-      if (!remove && this.boss?.active) {
-        if (Math.hypot(pel.x - this.boss.x, pel.z - this.boss.z) < BOSS_RADIUS + 0.18) {
-          if (this.isHost) {
-            this.handlePelletHitBoss(pel);
-          } else {
-            this.spawnSparks(pel.x, 0.9, pel.z, 0x93c5fd, 5);
+      // Pellet hit against any Undefeatable Boss Monster -> slows that monster down!
+      if (!remove && this.bosses.length > 0) {
+        for (const boss of this.bosses) {
+          if (!boss.active) continue;
+          if (Math.hypot(pel.x - boss.x, pel.z - boss.z) < BOSS_RADIUS + 0.18) {
+            if (this.isHost) {
+              this.handlePelletHitBoss(boss, pel);
+            } else {
+              this.spawnSparks(pel.x, 0.9, pel.z, 0x93c5fd, 5);
+            }
+            remove = true;
+            break;
           }
-          remove = true;
+        }
+      }
+
+      // Pellet hit against any Killable Normal Enemy (1 pellet = 1 hit, 5 hits = kill + floor coin burst!)
+      if (!remove && this.minions.length > 0) {
+        for (const m of this.minions) {
+          if (!m.alive) continue;
+          if (Math.hypot(pel.x - m.x, pel.z - m.z) < MINION_RADIUS + 0.18) {
+            if (this.isHost) {
+              this.handlePelletHitMinion(m, pel);
+            } else {
+              this.spawnSparks(pel.x, 0.75, pel.z, 0xc084fc, 5);
+            }
+            remove = true;
+            break;
+          }
         }
       }
 
@@ -4104,18 +4797,34 @@ class MazeCombatGame {
       dc.mesh.rotation.y += dt * 16;
     }
 
-    // Boss Monster danger aura pulse & floating label
-    if (this.boss?.active) {
-      const s = 1 + Math.sin(nowSec * 7) * 0.14;
-      this.boss.rig.aura.scale.set(s, s, 1);
-      this.boss.rig.bossLight.intensity = 3.2 + Math.sin(nowSec * 9) * 0.6;
-      const bProj = this.projectToScreen(this.boss.x, 2.75, this.boss.z);
-      if (bProj.visible) {
-        this.boss.tagEl.style.left = `${bProj.x}px`;
-        this.boss.tagEl.style.top = `${bProj.y}px`;
-        this.boss.tagEl.style.opacity = '1';
+    // Normal Enemies floating 5-segment HP bars
+    for (const m of this.minions) {
+      if (!m.alive) continue;
+      const mProj = this.projectToScreen(m.x, 1.82, m.z);
+      if (mProj.visible) {
+        m.hpEl.style.left = `${mProj.x}px`;
+        m.hpEl.style.top = `${mProj.y}px`;
+        m.hpEl.style.opacity = '1';
       } else {
-        this.boss.tagEl.style.opacity = '0';
+        m.hpEl.style.opacity = '0';
+      }
+    }
+
+    // Giant 2x Boss Monsters danger aura pulse & floating labels
+    for (const boss of this.bosses) {
+      if (!boss.active) continue;
+      const s = 1 + Math.sin(nowSec * 7 + boss.id) * 0.14;
+      boss.rig.aura.scale.set(s, s, 1);
+      if (boss.rig.bossLight) {
+        boss.rig.bossLight.intensity = 3.2 + Math.sin(nowSec * 9 + boss.id) * 0.6;
+      }
+      const bProj = this.projectToScreen(boss.x, 5.05, boss.z);
+      if (bProj.visible) {
+        boss.tagEl.style.left = `${bProj.x}px`;
+        boss.tagEl.style.top = `${bProj.y}px`;
+        boss.tagEl.style.opacity = '1';
+      } else {
+        boss.tagEl.style.opacity = '0';
       }
     }
 
@@ -4352,11 +5061,28 @@ class MazeCombatGame {
       }
     }
 
-    // Pulsing Red Boss Monster Icon on Minimap
-    if (this.boss?.active) {
-      const bx = ((this.boss.x + HALF_WORLD) / (MAZE_SIZE * TILE_SIZE)) * w;
-      const bz = ((this.boss.z + HALF_WORLD) / (MAZE_SIZE * TILE_SIZE)) * h;
-      const pulse = 5.5 + Math.sin(performance.now() * 0.012) * 1.8;
+    // Killable Normal Enemy markers on Minimap (small purple-orange diamonds)
+    for (const m of this.minions) {
+      if (!m.alive) continue;
+      const mx = ((m.x + HALF_WORLD) / (MAZE_SIZE * TILE_SIZE)) * w;
+      const mz = ((m.z + HALF_WORLD) / (MAZE_SIZE * TILE_SIZE)) * h;
+      ctx.save();
+      ctx.translate(mx, mz);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = '#c084fc';
+      ctx.fillRect(-2.4, -2.4, 4.8, 4.8);
+      ctx.strokeStyle = '#f97316';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(-2.4, -2.4, 4.8, 4.8);
+      ctx.restore();
+    }
+
+    // Pulsing Red Boss Monster Icons on Minimap
+    for (const boss of this.bosses) {
+      if (!boss.active) continue;
+      const bx = ((boss.x + HALF_WORLD) / (MAZE_SIZE * TILE_SIZE)) * w;
+      const bz = ((boss.z + HALF_WORLD) / (MAZE_SIZE * TILE_SIZE)) * h;
+      const pulse = 5.5 + Math.sin(performance.now() * 0.012 + boss.id) * 1.8;
 
       ctx.beginPath();
       ctx.arc(bx, bz, pulse + 2.5, 0, Math.PI * 2);
