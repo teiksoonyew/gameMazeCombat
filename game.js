@@ -2911,6 +2911,7 @@ class MazeCombatGame {
         <span class="player-tag-coin">(<span class="coin-num">0</span> <span class="coin-dot"></span>)</span>
       </div>
       ${cfg.id === this.localId ? '<span class="player-tag-you">&lt;YOU&gt;</span>' : ''}
+      <span class="status-badge hidden"></span>
     `;
     this.worldOverlay.appendChild(tagEl);
 
@@ -2945,6 +2946,8 @@ class MazeCombatGame {
       rig,
       tagEl,
       coinNumEl: tagEl.querySelector('.coin-num'),
+      statusEl: tagEl.querySelector('.status-badge'),
+      lastStatusText: '',
       // Bot AI state
       aiPath: [],
       aiRepathTimer: Math.random() * 0.4,
@@ -4144,7 +4147,8 @@ class MazeCombatGame {
 
     const el = document.createElement('div');
     el.className = `float-popup ${kind}`;
-    el.innerHTML = `${text} <span class="coin-dot"></span>`;
+    const isCoinDelta = /^[+-]\d+/.test(String(text));
+    el.innerHTML = isCoinDelta ? `${text} <span class="coin-dot"></span>` : this.escapeHtml(text);
     this.worldOverlay.appendChild(el);
 
     this.floatPopups.push({
@@ -4189,6 +4193,12 @@ class MazeCombatGame {
       shooter.coins += stolen;
     }
 
+    // When hit by another player and coins become 0 -> Dizzy for 3 seconds!
+    const becameDizzy = victim.coins <= 0;
+    if (becameDizzy) {
+      this.weaponSys.triggerZeroCoinDizzy(victim, now);
+    }
+
     this.applyHitVisuals(shooter, victim, stolen, pellet.shotId);
 
     if (this.isOnline && this.isHost) {
@@ -4198,6 +4208,7 @@ class MazeCombatGame {
         victimId: victim.id,
         stolen,
         shotId: pellet.shotId,
+        dizzy: becameDizzy,
       });
     }
     return true;
@@ -4676,6 +4687,10 @@ class MazeCombatGame {
       const victim = this.players.get(ev.victimId);
       if (shooter && victim) {
         this.applyHitVisuals(shooter, victim, ev.stolen, ev.shotId);
+        if (ev.dizzy) {
+          victim.coins = 0;
+          this.weaponSys.triggerZeroCoinDizzy(victim);
+        }
       }
     } else if (ev.type === 'coin_pickup') {
       this.removeCoinEntity(ev.coinId);
@@ -4851,19 +4866,25 @@ class MazeCombatGame {
           }
         }
 
-        // Enforce Freeze/Stun immobilization and Slime Reversed Controls
+        // Enforce Freeze/Stun/Slime immobilization, 0-coin Dizzy slowdown, and Reversed Controls
+        let moveFactor = 1.0;
         if (this.weaponSys.isPlayerImmobilized(p, nowSec)) {
           input.mx = 0;
           input.mz = 0;
           input.wantFire = false;
-        } else if (this.weaponSys.isPlayerReversed(p, nowSec)) {
-          input.mx = -input.mx;
-          input.mz = -input.mz;
+        } else {
+          if (this.weaponSys.isPlayerDizzy(p, nowSec)) {
+            moveFactor = 0.55;
+          }
+          if (this.weaponSys.isPlayerReversed(p, nowSec)) {
+            input.mx = -input.mx;
+            input.mz = -input.mz;
+          }
         }
 
         // Apply movement + knockback decay (Ghost Cloak walks straight through brick walls!)
-        const dx = (input.mx * PLAYER_SPEED + p.knockX) * dt;
-        const dz = (input.mz * PLAYER_SPEED + p.knockZ) * dt;
+        const dx = (input.mx * PLAYER_SPEED * moveFactor + p.knockX) * dt;
+        const dz = (input.mz * PLAYER_SPEED * moveFactor + p.knockZ) * dt;
         p.knockX *= Math.exp(-10 * dt);
         p.knockZ *= Math.exp(-10 * dt);
 
@@ -4910,26 +4931,30 @@ class MazeCombatGame {
           const prevZ = p.z;
           let lmx = localInput.mx;
           let lmz = localInput.mz;
+          let lFactor = 1.0;
           if (this.weaponSys.isPlayerImmobilized(p, nowSec)) {
             lmx = 0;
             lmz = 0;
-          } else if (this.weaponSys.isPlayerReversed(p, nowSec)) {
-            lmx = -lmx;
-            lmz = -lmz;
+          } else {
+            if (this.weaponSys.isPlayerDizzy(p, nowSec)) lFactor = 0.55;
+            if (this.weaponSys.isPlayerReversed(p, nowSec)) {
+              lmx = -lmx;
+              lmz = -lmz;
+            }
           }
           let moved;
           if (this.weaponSys.isPlayerGhost(p, nowSec)) {
             const limit = HALF_WORLD - TILE_SIZE - PLAYER_RADIUS;
             moved = {
-              x: clamp(p.x + lmx * PLAYER_SPEED * dt, -limit, limit),
-              z: clamp(p.z + lmz * PLAYER_SPEED * dt, -limit, limit),
+              x: clamp(p.x + lmx * PLAYER_SPEED * lFactor * dt, -limit, limit),
+              z: clamp(p.z + lmz * PLAYER_SPEED * lFactor * dt, -limit, limit),
             };
           } else {
             moved = this.moveWithCollision(
               p.x,
               p.z,
-              lmx * PLAYER_SPEED * dt,
-              lmz * PLAYER_SPEED * dt,
+              lmx * PLAYER_SPEED * lFactor * dt,
+              lmz * PLAYER_SPEED * lFactor * dt,
               PLAYER_RADIUS
             );
           }
@@ -5310,11 +5335,23 @@ class MazeCombatGame {
       fp.el.style.opacity = String(clamp(1 - Math.pow(fp.age / fp.life, 2), 0, 1));
     }
 
-    // Update projected player name & coin tags
+    // Update projected player name, coin tags & active status badges (Dizzy/Frozen/Slimed/Stunned)
     this.players.forEach((p) => {
       if (p.coins !== p.lastRenderedCoins) {
         p.lastRenderedCoins = p.coins;
         p.coinNumEl.textContent = String(p.coins);
+      }
+      if (p.statusEl) {
+        let statusText = '';
+        if (nowSec < p.frozenUntil) statusText = '❄️ FROZEN';
+        else if (nowSec < p.slimedUntil) statusText = '🧪 STUCK';
+        else if (nowSec < p.stunnedUntil) statusText = '⚡ STUNNED';
+        else if (nowSec < p.dizzyUntil) statusText = '💫 DIZZY!';
+        if (statusText !== p.lastStatusText) {
+          p.lastStatusText = statusText;
+          p.statusEl.textContent = statusText;
+          p.statusEl.classList.toggle('hidden', !statusText);
+        }
       }
       const labelY = p.rig.crown.visible ? (p.rig.labelCrownY || 1.98) : (p.rig.labelBaseY || 1.56);
       const proj = this.projectToScreen(p.x, labelY, p.z);
