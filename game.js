@@ -1629,6 +1629,8 @@ class MazeCombatGame {
       startCountdown: document.getElementById('start-countdown'),
       startCountdownText: document.getElementById('start-countdown-text'),
       leaderboard: document.getElementById('leaderboard-list'),
+      mobileSelfRank: document.getElementById('mobile-self-rank'),
+      mobileSelfCoins: document.getElementById('mobile-self-coins'),
       specBadge: document.getElementById('spectator-room-badge'),
       specRoomCode: document.getElementById('spec-room-code'),
       specPlayerCount: document.getElementById('spec-player-count'),
@@ -5414,6 +5416,17 @@ class MazeCombatGame {
     const hash = `${this.isSpectator ? 'S' : 'P'}:` + sorted.map((p) => `${p.id}=${p.coins}`).join('|');
     if (!force && hash === this.lastLeaderboardHash) return;
     this.lastLeaderboardHash = hash;
+
+    // Update compact Mobile Self-Status Pill (only current player's Rank #1/#2/#3... + Coins!)
+    if (!this.isSpectator && this.ui.mobileSelfRank && this.ui.mobileSelfCoins) {
+      const myIdx = sorted.findIndex((p) => p.id === this.localId);
+      if (myIdx !== -1) {
+        const myRank = myIdx + 1;
+        const me = sorted[myIdx];
+        this.ui.mobileSelfRank.textContent = myRank === 1 ? `👑 #1` : `#${myRank}`;
+        this.ui.mobileSelfCoins.textContent = String(me.coins);
+      }
+    }
 
     const container = this.ui.leaderboard;
     container.innerHTML = '';

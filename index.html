@@ -74,10 +74,15 @@
       <div id="weapon-toast" class="weapon-toast hidden"></div>
     </div>
 
-    <!-- Top-Right: Compact Live Leaderboard + Utility Buttons -->
+    <!-- Top-Right: Compact Live Leaderboard (Desktop/Spectator) OR Self Rank+Coins Pill (Mobile) -->
     <div id="hud-top-right">
       <div id="leaderboard-panel" class="hud-panel">
         <div id="leaderboard-list"></div>
+      </div>
+      <div id="mobile-self-status" class="hud-panel mobile-self-status">
+        <span id="mobile-self-rank" class="mobile-rank">#1</span>
+        <span class="mobile-sep">•</span>
+        <span class="mobile-coins"><span class="coin-dot"></span><span id="mobile-self-coins">0</span></span>
       </div>
       <div class="hud-utility-row">
         <button id="btn-autoaim" class="icon-btn active-toggle" title="Auto-Aim: ON (Click to toggle)" aria-label="Toggle Auto-Aim">🎯</button>
