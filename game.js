@@ -1654,6 +1654,8 @@ class MazeCombatGame {
       lobbyBotSelect: document.getElementById('lobby-bot-select'),
       lobbyCount: document.getElementById('lobby-count'),
       lobbyRoster: document.getElementById('lobby-roster'),
+      lobbyCharSection: document.getElementById('lobby-char-section'),
+      lobbyCharPicker: document.getElementById('lobby-char-picker'),
       lobbyStatus: document.getElementById('lobby-status-msg'),
       btnHostStart: document.getElementById('btn-host-start'),
       resultsWinner: document.getElementById('results-winner'),
@@ -1670,6 +1672,7 @@ class MazeCombatGame {
     this.roomCode = 'SOLO';
     this.localId = uid();
     this.selectedColorIdx = 0;
+    this.lobbyJoinedAt = 0;
 
     // Supabase Realtime State
     this.supabase = null;
@@ -2433,6 +2436,7 @@ class MazeCombatGame {
     this.cleanupNetwork();
     this.lobbyPeers.clear();
     this.remoteInputs.clear();
+    this.lobbyJoinedAt = Date.now();
 
     this.mode = 'lobby';
     this.ui.menu.classList.add('hidden');
@@ -2455,16 +2459,17 @@ class MazeCombatGame {
       },
     });
 
-    // Presence sync -> update lobby roster
+    // Presence sync -> update lobby roster & guarantee unique characters!
     this.channel.on('presence', { event: 'sync' }, () => {
       const state = this.channel.presenceState();
       this.lobbyPeers.clear();
       Object.values(state).forEach((entries) => {
         if (entries && entries.length > 0) {
-          const p = entries[0];
+          const p = entries[entries.length - 1];
           this.lobbyPeers.set(p.id, p);
         }
       });
+      this.resolveMyCharacterConflict();
       this.renderLobbyRoster();
     });
 
@@ -2472,6 +2477,8 @@ class MazeCombatGame {
     this.channel.on('broadcast', { event: 'match_start' }, async ({ payload }) => {
       if (this.isHost) return;
       await this.rosterReadyPromise;
+      const myEntry = (payload.participants || []).find((p) => p.id === this.localId);
+      if (myEntry) this.applyLocalCharacterSelection(myEntry.colorIdx, false);
       this.beginMatch(payload.seed, payload.participants, payload.coins);
     });
 
@@ -2539,17 +2546,119 @@ class MazeCombatGame {
       colorIdx: this.selectedColorIdx,
       isHost: this.isHost,
       isSpectator: this.isSpectator,
+      joinedAt: this.lobbyJoinedAt || Date.now(),
+    });
+  }
+
+  applyLocalCharacterSelection(idx, updatePresence = true) {
+    const safeIdx = ((Number(idx) || 0) % PLAYER_COLORS.length + PLAYER_COLORS.length) % PLAYER_COLORS.length;
+    const defaultNames = new Set(PLAYER_COLORS.map((c) => c.id).concat(['PLAYER 1', '']));
+    const charSpec = PLAYER_COLORS[safeIdx];
+    this.selectedColorIdx = safeIdx;
+
+    // Sync Start Menu character cards & label
+    this.ui.colorPicker.querySelectorAll('.char-card').forEach((el, i) => {
+      el.classList.toggle('selected', i === safeIdx);
+    });
+    if (this.ui.selectedCharLabel) {
+      this.ui.selectedCharLabel.textContent = `P${safeIdx + 1} • ${charSpec.name.toUpperCase()}`;
+    }
+    const curName = (this.ui.inputName.value || '').trim().toUpperCase();
+    if (defaultNames.has(curName)) {
+      this.ui.inputName.value = charSpec.id;
+    }
+
+    if (updatePresence && this.mode === 'lobby' && this.channel) {
+      this.updatePresenceState();
+    }
+  }
+
+  sortPeersByPriority(peers) {
+    return peers.slice().sort((a, b) => {
+      if (Boolean(a.isHost) !== Boolean(b.isHost)) return a.isHost ? -1 : 1;
+      const ja = Number(a.joinedAt) || 0;
+      const jb = Number(b.joinedAt) || 0;
+      if (ja !== jb) return ja - jb;
+      return String(a.id).localeCompare(String(b.id));
+    });
+  }
+
+  resolveMyCharacterConflict() {
+    if (this.mode !== 'lobby' || this.isSpectator) return;
+    const active = this.sortPeersByPriority(
+      Array.from(this.lobbyPeers.values()).filter((p) => !p.isSpectator)
+    );
+    const claimedBeforeMe = new Set();
+    let conflict = false;
+
+    for (const p of active) {
+      const cIdx = ((Number(p.colorIdx) || 0) % PLAYER_COLORS.length + PLAYER_COLORS.length) % PLAYER_COLORS.length;
+      if (p.id === this.localId) {
+        if (claimedBeforeMe.has(this.selectedColorIdx)) {
+          conflict = true;
+        }
+        break;
+      }
+      claimedBeforeMe.add(cIdx);
+    }
+
+    if (conflict) {
+      const allTaken = new Set(
+        active.filter((p) => p.id !== this.localId).map((p) => Number(p.colorIdx) % PLAYER_COLORS.length)
+      );
+      const freeIdx = PLAYER_COLORS.findIndex((_, i) => !allTaken.has(i));
+      if (freeIdx !== -1 && freeIdx !== this.selectedColorIdx) {
+        this.applyLocalCharacterSelection(freeIdx, true);
+      }
+    }
+  }
+
+  renderLobbyCharPicker(activeFighters) {
+    if (!this.ui.lobbyCharSection || !this.ui.lobbyCharPicker) return;
+    this.ui.lobbyCharSection.classList.toggle('hidden', this.isSpectator);
+    if (this.isSpectator) return;
+
+    const takenByOther = new Map();
+    activeFighters.forEach((p) => {
+      if (p.id !== this.localId) {
+        const cIdx = ((Number(p.colorIdx) || 0) % PLAYER_COLORS.length + PLAYER_COLORS.length) % PLAYER_COLORS.length;
+        takenByOther.set(cIdx, p.name);
+      }
+    });
+
+    this.ui.lobbyCharPicker.innerHTML = '';
+    PLAYER_COLORS.forEach((charSpec, idx) => {
+      const owner = takenByOther.get(idx);
+      const isSelected = idx === this.selectedColorIdx;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'lobby-char-btn' + (isSelected ? ' selected' : '') + (owner ? ' taken' : '');
+      btn.style.setProperty('--char-accent', charSpec.hex);
+      btn.disabled = Boolean(owner);
+      btn.title = owner ? `Taken by ${owner}` : `Choose ${charSpec.name}`;
+      btn.innerHTML = `
+        <img src="${charSpec.portrait}" alt="${this.escapeHtml(charSpec.name)}" />
+        <span>${this.escapeHtml(charSpec.id)}</span>
+      `;
+      if (!owner) {
+        btn.addEventListener('click', () => {
+          this.applyLocalCharacterSelection(idx, true);
+          this.renderLobbyRoster();
+        });
+      }
+      this.ui.lobbyCharPicker.appendChild(btn);
     });
   }
 
   renderLobbyRoster() {
-    const peers = Array.from(this.lobbyPeers.values());
+    const peers = this.sortPeersByPriority(Array.from(this.lobbyPeers.values()));
     const activeFighters = peers.filter((p) => !p.isSpectator);
     this.ui.lobbyCount.textContent = `${activeFighters.length} / 8`;
     this.ui.lobbyRoster.innerHTML = '';
 
     peers.forEach((p) => {
-      const col = PLAYER_COLORS[p.colorIdx % PLAYER_COLORS.length];
+      const cIdx = ((Number(p.colorIdx) || 0) % PLAYER_COLORS.length + PLAYER_COLORS.length) % PLAYER_COLORS.length;
+      const col = PLAYER_COLORS[cIdx];
       const item = document.createElement('div');
       item.className = 'roster-item';
       const avatarHtml = p.isSpectator
@@ -2562,6 +2671,8 @@ class MazeCombatGame {
       `;
       this.ui.lobbyRoster.appendChild(item);
     });
+
+    this.renderLobbyCharPicker(activeFighters);
 
     if (this.isHost) {
       const realCount = activeFighters.length;
@@ -2586,7 +2697,9 @@ class MazeCombatGame {
     if (!this.isHost || !this.channel) return;
     await this.rosterReadyPromise;
 
-    const peers = Array.from(this.lobbyPeers.values()).filter((p) => !p.isSpectator).slice(0, 8);
+    const peers = this.sortPeersByPriority(
+      Array.from(this.lobbyPeers.values()).filter((p) => !p.isSpectator)
+    ).slice(0, 8);
     // Enforce minimum 2 real players in Online Multiplayer
     if (peers.length < 2) {
       this.ui.lobbyStatus.textContent = `Need at least 2 real players to start (${peers.length}/2 joined).`;
@@ -2594,19 +2707,29 @@ class MazeCombatGame {
     }
 
     const usedColors = new Set();
+    const defaultCharNames = new Set(PLAYER_COLORS.map((c) => c.id));
     const participants = [];
 
     peers.forEach((peer, idx) => {
-      let cIdx = peer.colorIdx % PLAYER_COLORS.length;
-      if (usedColors.has(cIdx)) {
+      let cIdx = ((Number(peer.colorIdx) || 0) % PLAYER_COLORS.length + PLAYER_COLORS.length) % PLAYER_COLORS.length;
+      const wasDuplicate = usedColors.has(cIdx);
+      if (wasDuplicate) {
         const free = PLAYER_COLORS.findIndex((_, i) => !usedColors.has(i));
         if (free !== -1) cIdx = free;
       }
       usedColors.add(cIdx);
+
+      // If character was auto-reassigned due to conflict and player used a default character name,
+      // update their name to match their assigned character so no two players share a character/name!
+      let finalName = peer.name || PLAYER_COLORS[cIdx].id;
+      if (wasDuplicate && defaultCharNames.has(String(finalName).trim().toUpperCase())) {
+        finalName = PLAYER_COLORS[cIdx].id;
+      }
+
       participants.push({
         id: peer.id,
         slot: idx + 1,
-        name: peer.name,
+        name: finalName,
         colorIdx: cIdx,
         isBot: false,
       });
