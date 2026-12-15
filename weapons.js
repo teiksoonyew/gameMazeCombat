@@ -39,7 +39,7 @@ export const WEAPON_CATALOG = {
     icon: '🧪',
     rarity: 'common',
     color: '#4ade80',
-    targeted: false,
+    targeted: true,
   },
   bubble_shield: {
     id: 'bubble_shield',
@@ -423,35 +423,35 @@ export class VfxManager {
     });
   }
 
-  spawnFrostCone(x, z, aim, range = 7.4) {
-    this.flashLightAt(x + Math.sin(aim) * 2.5, 1.2, z + Math.cos(aim) * 2.5, 0x38bdf8, 4.5, 11, 0.45);
-    // Swirling cyan frost mist + ice shards bursting in a 56-degree forward cone
-    for (let i = 0; i < 28; i++) {
+  spawnFrostNova360(x, z, range = 7.6) {
+    this.flashLightAt(x, 1.5, z, 0x38bdf8, 5.5, 14, 0.55);
+    this.spawnShockwave(x, z, 0x38bdf8, range, 0.52, true);
+    // Full 360-degree swirling cyan frost mist & jagged ice shards radiating all around caster!
+    for (let i = 0; i < 40; i++) {
       const isShard = i % 2 === 0;
       const mat = new THREE.MeshBasicMaterial({
         color: isShard ? 0xe0f2fe : 0x38bdf8,
         transparent: true,
-        opacity: isShard ? 0.95 : 0.65,
+        opacity: isShard ? 0.95 : 0.68,
       });
       const m = new THREE.Mesh(isShard ? GEO_SHARD : GEO_SPHERE_LO, mat);
-      const spread = (Math.random() - 0.5) * 0.98;
-      const ang = aim + spread;
-      const spd = 7.0 + Math.random() * 9.0;
+      const ang = (i / 40) * Math.PI * 2 + (Math.random() - 0.5) * 0.14;
+      const spd = 7.5 + Math.random() * 8.5;
       const vx = Math.sin(ang) * spd;
       const vz = Math.cos(ang) * spd;
-      m.position.set(x + Math.sin(aim) * 0.5, 0.65 + (Math.random() - 0.5) * 0.35, z + Math.cos(aim) * 0.5);
+      m.position.set(x + Math.sin(ang) * 0.45, 0.65 + (Math.random() - 0.5) * 0.35, z + Math.cos(ang) * 0.45);
       m.rotation.set(Math.PI / 2, ang, 0);
-      m.scale.setScalar(isShard ? 0.9 + Math.random() * 0.6 : 0.5 + Math.random() * 0.5);
+      m.scale.setScalar(isShard ? 1.0 + Math.random() * 0.6 : 0.55 + Math.random() * 0.55);
       this.group.add(m);
       this.effects.push({
         obj: m,
         age: 0,
-        life: range / spd + 0.14,
+        life: range / spd + 0.15,
         update(dt, u) {
           m.position.x += vx * dt;
           m.position.z += vz * dt;
-          if (!isShard) m.scale.addScalar(dt * 1.9);
-          mat.opacity = Math.max(0, (1 - u) * (isShard ? 0.95 : 0.6));
+          if (!isShard) m.scale.addScalar(dt * 2.0);
+          mat.opacity = Math.max(0, (1 - u) * (isShard ? 0.95 : 0.65));
         },
       });
     }
@@ -1140,6 +1140,8 @@ export class WeaponSystem {
     player.heldWeapon = null;
     player.frozenUntil = 0;
     player.stunnedUntil = 0;
+    player.slimedUntil = 0;
+    player.dizzyUntil = 0;
     player.reversedUntil = 0;
     player.shieldUntil = 0;
     player.ghostUntil = 0;
@@ -1161,7 +1163,23 @@ export class WeaponSystem {
   }
 
   isPlayerImmobilized(player, nowSec = performance.now() / 1000) {
-    return nowSec < (player.frozenUntil || 0) || nowSec < (player.stunnedUntil || 0);
+    return (
+      nowSec < (player.frozenUntil || 0) ||
+      nowSec < (player.stunnedUntil || 0) ||
+      nowSec < (player.slimedUntil || 0)
+    );
+  }
+
+  isPlayerDizzy(player, nowSec = performance.now() / 1000) {
+    return nowSec < (player.dizzyUntil || 0);
+  }
+
+  triggerZeroCoinDizzy(victim, nowSec = performance.now() / 1000) {
+    if (!victim || victim.coins > 0) return;
+    if (nowSec >= (victim.dizzyUntil || 0)) {
+      victim.dizzyUntil = nowSec + 3.0;
+      this.game.spawnFloatingText(victim.x, 1.95, victim.z, '💫 DIZZY!', 'loss');
+    }
   }
 
   isPlayerGhost(player, nowSec = performance.now() / 1000) {
@@ -1200,13 +1218,19 @@ export class WeaponSystem {
     this.ui.specialIcon.textContent = spec ? spec.icon : '🎁';
     this.ui.specialName.textContent = spec ? spec.shortName : 'EMPTY';
 
-    // Show quick-tap opponent target buttons for Homing Missile & Position Swap
+    // Show quick-tap opponent target buttons for Homing Missile, Slime Puddle & Position Swap
     if (spec && spec.targeted) {
       const opps = this.game.getSortedPlayers().filter((p) => p.id !== this.game.localId);
       const hash = `${wId}:` + opps.map((p) => `${p.id}=${p.coins}`).join('|');
       if (force || hash !== this.lastTargetHash) {
         this.lastTargetHash = hash;
-        this.ui.targetPicker.innerHTML = `<div class="target-picker-title">TAP TARGET (OR ${spec.icon} FOR #1)</div>`;
+        const promptLabel =
+          wId === 'position_swap'
+            ? 'CHOOSE PLAYER TO SWAP:'
+            : wId === 'slime_puddle'
+            ? 'CHOOSE PLAYER TO SLIME:'
+            : 'CHOOSE MISSILE TARGET:';
+        this.ui.targetPicker.innerHTML = `<div class="target-picker-title">${promptLabel}</div>`;
         opps.forEach((opp, idx) => {
           const btn = document.createElement('button');
           btn.type = 'button';
@@ -1388,7 +1412,7 @@ export class WeaponSystem {
       extraData.tOldX = Number(target.x.toFixed(2));
       extraData.tOldZ = Number(target.z.toFixed(2));
     }
-    if (!syncedData && weaponId === 'homing_missile') {
+    if (!syncedData && (weaponId === 'homing_missile' || weaponId === 'slime_puddle')) {
       targetId = targetId || this.pickDefaultTarget(caster.id);
       if (!targetId) return;
     }
@@ -1430,7 +1454,7 @@ export class WeaponSystem {
         this.castCrossBomb(caster);
         break;
       case 'slime_puddle':
-        this.castSlimePuddle(caster);
+        this.castSlimePuddle(caster, targetId);
         break;
       case 'mini_turret':
         this.castMiniTurret(caster, aim);
@@ -1467,6 +1491,10 @@ export class WeaponSystem {
       this.game.spawnFlyingCoins(victim, caster, stolen);
       this.game.spawnFloatingText(victim.x, 1.7, victim.z, `-${stolen}`, 'loss');
       this.game.spawnFloatingText(caster.x, 1.8, caster.z, `+${stolen}`, 'gain');
+    }
+    // If victim's coins drop to 0 when hit by another player -> dizzy for 3 seconds!
+    if (victim.coins <= 0) {
+      this.triggerZeroCoinDizzy(victim);
     }
     return stolen;
   }
@@ -1536,61 +1564,65 @@ export class WeaponSystem {
   }
 
   // --------------------------------------------------------------------------
-  // 3. FREEZE RAY (Wide Frost Cone -> 3s Crystal Ice Encasement)
+  // 3. FREEZE RAY (Wide 360-Degree Frost Nova -> 3s Crystal Ice, Ignores Bubble Shield!)
   // --------------------------------------------------------------------------
   castFreezeRay(caster, aim) {
     const range = 7.6;
-    const halfCone = 0.52; // ~60-degree wide cone
-    this.vfx.spawnFrostCone(caster.x, caster.z, aim, range);
+    this.vfx.spawnFrostNova360(caster.x, caster.z, range);
     this.game.sfx.playArmorClang();
 
     const nowSec = performance.now() / 1000;
     for (const opp of this.game.players.values()) {
       if (opp.id === caster.id) continue;
-      const dx = opp.x - caster.x;
-      const dz = opp.z - caster.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist > range) continue;
-      const angToOpp = Math.atan2(dx, dz);
-      const diff = Math.abs(((angToOpp - aim + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
-      if (diff <= halfCone && this.game.hasLineOfSight(caster.x, caster.z, opp.x, opp.z)) {
-        if (this.isPlayerShielded(opp, nowSec)) {
-          this.flashShieldRipple(opp);
-        } else {
-          opp.frozenUntil = nowSec + 3.0;
-          this.vfx.spawnShockwave(opp.x, opp.z, 0x38bdf8, 2.2, 0.35, false);
-          this.game.spawnSparks(opp.x, 1.0, opp.z, 0xe0f2fe, 12);
-        }
+      const dist = Math.hypot(opp.x - caster.x, opp.z - caster.z);
+      if (dist <= range) {
+        // Bypasses Bubble Shield — freezes every opponent in the 360-degree radius!
+        opp.frozenUntil = nowSec + 3.0;
+        this.vfx.spawnShockwave(opp.x, opp.z, 0x38bdf8, 2.2, 0.35, false);
+        this.game.spawnSparks(opp.x, 1.0, opp.z, 0xe0f2fe, 12);
       }
     }
   }
 
   // --------------------------------------------------------------------------
-  // 4. RICOCHET CANNON (Bounces 5 times off brick walls, steals 3 coins)
+  // 4. RICOCHET CANNON (Fires 5 Orbs that bounce 8 times; 1st hit clears other 4!)
   // --------------------------------------------------------------------------
   castRicochetCannon(caster, aim) {
-    const sx = caster.x + Math.sin(aim) * 0.8;
-    const sz = caster.z + Math.cos(aim) * 0.8;
-    const mesh = createRicochetOrbMesh();
-    mesh.position.set(sx, 0.72, sz);
-    this.game.vfxGroup.add(mesh);
-
-    const lightSlot = this.vfx.acquireLight(0xa855f7, 4.2, 11, 8, 'ricochet');
-    lightSlot.light.position.set(sx, 0.9, sz);
-    this.game.sfx.playShotgun(0.36);
-
+    const volleyId = `${caster.id}_ric_${performance.now().toFixed(0)}_${Math.random().toString(36).slice(2, 5)}`;
+    const orbCount = 5;
+    const totalFan = 1.05; // ~60-degree 5-orb fan spread
     const spd = 13.8;
-    this.ricochets.push({
-      casterId: caster.id,
-      x: sx,
-      z: sz,
-      vx: Math.sin(aim) * spd,
-      vz: Math.cos(aim) * spd,
-      bouncesLeft: 5,
-      life: 6.5,
-      mesh,
-      lightSlot,
-    });
+    this.game.sfx.playShotgun(0.42);
+
+    for (let i = 0; i < orbCount; i++) {
+      const frac = i / (orbCount - 1) - 0.5;
+      const ang = aim + frac * totalFan;
+      const sx = caster.x + Math.sin(ang) * 0.8;
+      const sz = caster.z + Math.cos(ang) * 0.8;
+      const mesh = createRicochetOrbMesh();
+      mesh.position.set(sx, 0.72, sz);
+      this.game.vfxGroup.add(mesh);
+
+      // Attach dynamic purple PointLight to center orb so we don't starve light pool
+      let lightSlot = null;
+      if (i === 2) {
+        lightSlot = this.vfx.acquireLight(0xa855f7, 4.4, 12, 9, 'ricochet');
+        lightSlot.light.position.set(sx, 0.9, sz);
+      }
+
+      this.ricochets.push({
+        volleyId,
+        casterId: caster.id,
+        x: sx,
+        z: sz,
+        vx: Math.sin(ang) * spd,
+        vz: Math.cos(ang) * spd,
+        bouncesLeft: 8,
+        life: 9.0,
+        mesh,
+        lightSlot,
+      });
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -1787,19 +1819,31 @@ export class WeaponSystem {
   }
 
   // --------------------------------------------------------------------------
-  // 7. SLIME PUDDLE (Floor Hazard -> -2..3 coins + 3s Reversed Controls)
+  // 7. SLIME PUDDLE (Targeted! Sticks chosen opponent on slime 3s, steals 2 coins, ignores Bubble Shield!)
   // --------------------------------------------------------------------------
-  castSlimePuddle(caster) {
+  castSlimePuddle(caster, targetId) {
+    const target = this.game.players.get(targetId || this.pickDefaultTarget(caster.id));
+    if (!target) return;
+
+    const nowSec = performance.now() / 1000;
     const mesh = createSlimePuddleMesh();
-    mesh.position.set(caster.x, 0, caster.z);
+    mesh.position.set(target.x, 0, target.z);
     this.game.entityGroup.add(mesh);
-    this.game.sfx.playCoin(-2);
+
+    // Opponent is stuck in the slime for 3 seconds (bypasses Bubble Shield!)
+    target.slimedUntil = nowSec + 3.0;
+    this.stealCoins(caster, target, 2, false);
+    this.vfx.spawnShockwave(target.x, target.z, 0x4ade80, 2.4, 0.36, false);
+    this.game.spawnSparks(target.x, 0.65, target.z, 0x4ade80, 16);
+    this.game.sfx.playHitSteal();
+    this.game.showEventBanner(`🧪 ${caster.name} TRAPPED ${target.name} IN SLIME (-2 COINS)!`);
 
     this.slimes.push({
       casterId: caster.id,
-      x: caster.x,
-      z: caster.z,
-      life: 18.0,
+      targetId: target.id,
+      x: target.x,
+      z: target.z,
+      life: 3.0,
       mesh,
     });
   }
@@ -2009,19 +2053,25 @@ export class WeaponSystem {
         }
       }
 
-      // Dizzy Stars (Slime Reversed Controls)
-      const isRev = nowSec < p.reversedUntil;
-      if (isRev && !p.statusMeshes.dizzy) {
+      // Dizzy Stars (Zero-Coin 3s Dizzy OR Slime/Reversed status!)
+      const showDizzy = nowSec < p.dizzyUntil || nowSec < p.reversedUntil;
+      if (showDizzy && !p.statusMeshes.dizzy) {
         p.statusMeshes.dizzy = createDizzyStarsMesh();
         this.game.vfxGroup.add(p.statusMeshes.dizzy);
-      } else if (!isRev && p.statusMeshes.dizzy) {
+      } else if (!showDizzy && p.statusMeshes.dizzy) {
         this.game.vfxGroup.remove(p.statusMeshes.dizzy);
         disposeObjectMaterials(p.statusMeshes.dizzy);
         p.statusMeshes.dizzy = null;
       }
       if (p.statusMeshes.dizzy) {
-        p.statusMeshes.dizzy.position.set(p.x, 1.85, p.z);
-        p.statusMeshes.dizzy.rotation.y = nowSec * 5.2;
+        p.statusMeshes.dizzy.position.set(p.x, 1.92, p.z);
+        p.statusMeshes.dizzy.rotation.y = nowSec * 5.8;
+      }
+      // Subtle woozy body sway while 0-coin dizzy!
+      if (nowSec < p.dizzyUntil) {
+        p.rig.body.rotation.z = Math.sin(nowSec * 14) * 0.16;
+      } else if (p.rig.body.rotation.z !== 0) {
+        p.rig.body.rotation.z = 0;
       }
 
       // Bubble Shield Sphere
@@ -2271,9 +2321,19 @@ export class WeaponSystem {
       }
     }
 
-    // 6. Update Ricochet Cannon Orbs (5 Wall Bounces + Bubble Shield Reflection)
+    // 6. Update Ricochet Cannon Orbs (5 Orbs, 8 Wall Bounces; 1st hit clears all other orbs in same volley!)
+    const clearedVolleys = new Set();
     for (let i = this.ricochets.length - 1; i >= 0; i--) {
       const orb = this.ricochets[i];
+      if (clearedVolleys.has(orb.volleyId)) {
+        this.game.spawnSparks(orb.x, 0.72, orb.z, 0xc084fc, 4);
+        this.vfx.releaseLight(orb.lightSlot);
+        this.game.vfxGroup.remove(orb.mesh);
+        disposeObjectMaterials(orb.mesh);
+        this.ricochets.splice(i, 1);
+        continue;
+      }
+
       orb.life -= dt;
       const nx = orb.x + orb.vx * dt;
       const nz = orb.z + orb.vz * dt;
@@ -2295,7 +2355,7 @@ export class WeaponSystem {
       if (hitWall) {
         orb.bouncesLeft--;
         this.vfx.spawnShockwave(orb.x, orb.z, 0xa855f7, 1.8, 0.26, false);
-        this.game.spawnSparks(orb.x, 0.72, orb.z, 0xe879f9, 8);
+        this.game.spawnSparks(orb.x, 0.72, orb.z, 0xe879f9, 6);
         this.game.sfx.playArmorClang();
       }
 
@@ -2320,6 +2380,7 @@ export class WeaponSystem {
               this.vfx.spawnShockwave(opp.x, opp.z, 0xa855f7, 2.4, 0.32, true);
               this.game.spawnSparks(opp.x, 0.8, opp.z, 0xf5d0fe, 14);
               this.game.sfx.playHitSteal();
+              clearedVolleys.add(orb.volleyId); // Immediately dismiss the other 4 orbs!
               remove = true;
             }
             break;
@@ -2332,6 +2393,20 @@ export class WeaponSystem {
         this.game.vfxGroup.remove(orb.mesh);
         disposeObjectMaterials(orb.mesh);
         this.ricochets.splice(i, 1);
+      }
+    }
+
+    // Second pass in case an earlier-indexed orb in the same volley was processed before the hit orb
+    if (clearedVolleys.size > 0) {
+      for (let i = this.ricochets.length - 1; i >= 0; i--) {
+        const orb = this.ricochets[i];
+        if (clearedVolleys.has(orb.volleyId)) {
+          this.game.spawnSparks(orb.x, 0.72, orb.z, 0xc084fc, 4);
+          this.vfx.releaseLight(orb.lightSlot);
+          this.game.vfxGroup.remove(orb.mesh);
+          disposeObjectMaterials(orb.mesh);
+          this.ricochets.splice(i, 1);
+        }
       }
     }
 
@@ -2387,35 +2462,20 @@ export class WeaponSystem {
       }
     }
 
-    // 9. Update Slime Puddles (Opponents stepping in lose 2-3 coins + 3s reversed controls)
+    // 9. Update Active Slime Traps beneath stuck victims (3s bubbling goo visual!)
     for (let i = this.slimes.length - 1; i >= 0; i--) {
       const sl = this.slimes[i];
       sl.life -= dt;
+      const stuckVictim = sl.targetId ? this.game.players.get(sl.targetId) : null;
+      if (stuckVictim) {
+        sl.mesh.position.set(stuckVictim.x, 0, stuckVictim.z);
+      }
       sl.mesh.userData.bubbles.forEach((bu) => {
-        const s = 0.18 + Math.abs(Math.sin(nowSec * 4.5 + bu.phase)) * 0.22;
+        const s = 0.18 + Math.abs(Math.sin(nowSec * 5.2 + bu.phase)) * 0.24;
         bu.mesh.scale.setScalar(s);
       });
 
-      let triggered = false;
-      const caster = this.game.players.get(sl.casterId);
-      for (const opp of this.game.players.values()) {
-        if (opp.id === sl.casterId) continue;
-        if (Math.hypot(opp.x - sl.x, opp.z - sl.z) < 0.95) {
-          if (this.isPlayerShielded(opp, nowSec)) {
-            this.flashShieldRipple(opp);
-          } else {
-            const amt = 2 + Math.floor(Math.random() * 2);
-            if (caster) this.stealCoins(caster, opp, amt, false);
-            opp.reversedUntil = nowSec + 3.0;
-            this.game.spawnSparks(opp.x, 0.6, opp.z, 0x4ade80, 14);
-            this.game.sfx.playHitSteal();
-          }
-          triggered = true;
-          break;
-        }
-      }
-
-      if (triggered || sl.life <= 0) {
+      if (sl.life <= 0) {
         this.game.entityGroup.remove(sl.mesh);
         disposeObjectMaterials(sl.mesh);
         this.slimes.splice(i, 1);
