@@ -187,6 +187,10 @@ html, body {
 #minimap-panel {
   padding: 6px 8px 8px;
   width: 186px;
+  opacity: 0.64;
+  background: rgba(15, 23, 42, 0.44);
+  border-color: rgba(148, 163, 184, 0.45);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.32);
 }
 
 .minimap-header {
@@ -204,8 +208,8 @@ html, body {
   width: 166px;
   height: 166px;
   border-radius: 6px;
-  border: 1.5px solid rgba(148, 163, 184, 0.45);
-  background: rgba(15, 23, 42, 0.85);
+  border: 1.5px solid rgba(148, 163, 184, 0.4);
+  background: rgba(15, 23, 42, 0.45);
 }
 
 #spectator-room-badge {
@@ -253,7 +257,7 @@ html, body {
   color: #fde047;
 }
 
-/* Top-Center: Timer */
+/* Top-Center: Timer + Alerts Beside Timer */
 #hud-top-center {
   position: absolute;
   top: max(12px, env(safe-area-inset-top));
@@ -262,7 +266,35 @@ html, body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
+  max-width: calc(100vw - 210px);
+}
+
+.timer-bar-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 10px;
+}
+
+.timer-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.timer-alerts-beside {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 290px;
+}
+
+.timer-alerts-beside:empty,
+.timer-alerts-beside:not(:has(> :not(.hidden))) {
+  display: none;
 }
 
 .timer-box {
@@ -311,14 +343,16 @@ html, body {
 }
 
 .event-banner {
-  margin-top: 2px;
-  padding: 4px 12px;
-  border-radius: 99px;
+  margin-top: 0;
+  padding: 5px 11px;
+  border-radius: 10px;
   background: linear-gradient(90deg, rgba(217, 119, 6, 0.92), rgba(250, 204, 21, 0.95));
   color: #1c1917;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
-  letter-spacing: 0.8px;
+  letter-spacing: 0.5px;
+  line-height: 1.25;
+  text-align: left;
   box-shadow: 0 4px 14px rgba(250, 204, 21, 0.45);
   animation: bannerPop 0.35s ease;
 }
@@ -1704,7 +1738,16 @@ input[type="range"] {
     margin-bottom: 2px;
   }
 
-  /* 2. Countdown timer reduced by 20% */
+  /* 2. Countdown timer reduced by 20% + alerts compact beside timer */
+  #hud-top-center {
+    max-width: calc(100vw - 196px);
+  }
+  .timer-bar-row {
+    gap: 6px;
+  }
+  .timer-alerts-beside {
+    max-width: 116px;
+  }
   .timer-box {
     padding: 3px 8px;
     gap: 4px;
@@ -1728,12 +1771,17 @@ input[type="range"] {
     opacity: 0.85;
   }
   .event-banner {
-    font-size: 10px;
-    padding: 3px 9px;
+    font-size: 8.5px;
+    line-height: 1.15;
+    padding: 3px 6px;
+    border-radius: 7px;
   }
   .weapon-toast {
-    font-size: 11px;
-    padding: 4px 10px;
+    font-size: 8.5px;
+    line-height: 1.15;
+    padding: 3px 6px;
+    border-radius: 7px;
+    margin-top: 0;
   }
 
   /* 3. Replace full player list with compact current-player rank + coins badge (except Spectator) */

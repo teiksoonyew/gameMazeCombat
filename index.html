@@ -58,20 +58,26 @@
       </div>
     </div>
 
-    <!-- Top-Center: Match Countdown Timer & Room Info -->
+    <!-- Top-Center: Match Countdown Timer + Live Event/Weapon Alerts Beside Timer -->
     <div id="hud-top-center">
-      <div class="timer-box hud-panel" id="timer-box">
-        <svg class="stopwatch-icon" viewBox="0 0 24 24" width="26" height="26" fill="none">
-          <circle cx="12" cy="13.5" r="8.2" fill="#e2e8f0" stroke="#1e293b" stroke-width="2"/>
-          <path d="M9.5 2.5h5M12 2.5v2.8M17.5 6.8l1.6-1.6" stroke="#cbd5e1" stroke-width="2.2" stroke-linecap="round"/>
-          <path d="M12 13.5V9.2M12 13.5l3.2 1.8" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round"/>
-        </svg>
-        <span class="timer-label">TIME</span>
-        <span id="hud-timer" class="timer-value">02:00</span>
+      <div class="timer-bar-row">
+        <div class="timer-stack">
+          <div class="timer-box hud-panel" id="timer-box">
+            <svg class="stopwatch-icon" viewBox="0 0 24 24" width="26" height="26" fill="none">
+              <circle cx="12" cy="13.5" r="8.2" fill="#e2e8f0" stroke="#1e293b" stroke-width="2"/>
+              <path d="M9.5 2.5h5M12 2.5v2.8M17.5 6.8l1.6-1.6" stroke="#cbd5e1" stroke-width="2.2" stroke-linecap="round"/>
+              <path d="M12 13.5V9.2M12 13.5l3.2 1.8" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round"/>
+            </svg>
+            <span class="timer-label">TIME</span>
+            <span id="hud-timer" class="timer-value">02:00</span>
+          </div>
+          <div id="hud-room-sub" class="room-sub">ROOM: SOLO (4/8)</div>
+        </div>
+        <div class="timer-alerts-beside">
+          <div id="hud-event-banner" class="event-banner hidden">BONUS CHEST SPAWNED IN CENTER!</div>
+          <div id="weapon-toast" class="weapon-toast hidden"></div>
+        </div>
       </div>
-      <div id="hud-room-sub" class="room-sub">ROOM: SOLO (4/8)</div>
-      <div id="hud-event-banner" class="event-banner hidden">BONUS CHEST SPAWNED IN CENTER!</div>
-      <div id="weapon-toast" class="weapon-toast hidden"></div>
     </div>
 
     <!-- Top-Right: Compact Live Leaderboard (Desktop/Spectator) OR Self Rank+Coins Pill (Mobile) -->

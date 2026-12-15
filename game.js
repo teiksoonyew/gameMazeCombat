@@ -5349,8 +5349,13 @@ class MazeCombatGame {
     if (!me) return;
 
     const aspect = window.innerWidth / Math.max(1, window.innerHeight);
-    // Keep roughly 9x9 tiles (18 world units) clearly visible on both mobile portrait & desktop landscape
-    const visibleSpan = aspect < 1 ? 18.5 / Math.max(aspect, 0.52) : 17.5;
+    const isMobilePhone =
+      window.innerWidth <= 760 ||
+      (window.innerHeight <= 500 && window.matchMedia?.('(pointer: coarse)').matches);
+
+    // Keep roughly 9x9 tiles clearly visible; zoom IN by 20% on mobile phones for larger, clearer action!
+    let visibleSpan = aspect < 1 ? 18.5 / Math.max(aspect, 0.52) : 17.5;
+    if (isMobilePhone) visibleSpan *= 0.8;
     const fovRad = (this.camera.fov * Math.PI) / 180;
     const camHeight = (visibleSpan * 0.5) / Math.tan(fovRad * 0.5);
     const zTilt = camHeight * 0.42;
